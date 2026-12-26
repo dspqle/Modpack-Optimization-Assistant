@@ -126,7 +126,7 @@ app/src/main/java/com/packoptimizer/app/
 - [FCL-Team/FoldCraftLauncher](https://github.com/FCL-Team/FoldCraftLauncher)：FCL 启动器及日志分享、实例诊断逻辑参考
 - [Zalith Launcher](https://github.com/ZalithLauncher/ZalithLauncher) 与 [Shizuku](https://github.com/RikkaApps/Shizuku)：启动器环境与权限框架
 - [Cleanroom](https://github.com/CleanroomMC/Cleanroom)：Minecraft 1.12.2 加载器
-- 界面与交互参考视频：[b23.tv/hUVD5DV](https://b23.tv/hUVD5DV)
+- 开发灵感：[b23.tv/hUVD5DV](https://b23.tv/hUVD5DV)
 
 ## ⚠️ 免责声明
 
