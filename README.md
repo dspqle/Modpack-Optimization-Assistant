@@ -45,13 +45,49 @@ Windows 下使用 `gradlew.bat assembleDebug`。
 > 首次构建需要联网下载依赖。`settings.gradle` 中已配置腾讯云 Maven 镜像，国内环境可加速。
 > 若 `./gradlew` 无执行权限，先运行 `chmod +x gradlew`。
 
+### 配置 Android SDK
+
+构建前需要让 Gradle 找到 Android SDK，二选一：
+
+**方式一：`local.properties`**（推荐，已加入 `.gitignore`，不会提交）
+
+```bash
+cp local.properties.example local.properties
+# 然后编辑 local.properties，把 sdk.dir 改成你的 SDK 路径
+```
+
+**方式二：环境变量**
+
+```bash
+export ANDROID_HOME=$HOME/Android/Sdk        # Linux
+export ANDROID_HOME=~/Library/Android/sdk    # macOS
+# Windows: set ANDROID_HOME=C:\Users\you\AppData\Local\Android\Sdk
+```
+
+`local.properties.example` 中提供了三种平台的路径示例，可直接参考。
+
+## 持续集成（GitHub Actions）
+
+仓库已配置 `.github/workflows/android-ci.yml`：
+
+- 触发条件：推送到 `main`、向 `main` 提交 PR、或手动 `workflow_dispatch`
+- 环境：`ubuntu-latest` + JDK 17 (Temurin) + `android-actions/setup-android`
+- 步骤：缓存 Gradle 依赖 → `./gradlew assembleDebug` → 上传 APK 为 artifact `app-debug-apk`
+
+构建产物可在 Actions 页面该次运行的 **Artifacts** 区域下载，无需本地安装 Android SDK。
+
+若 CI 失败，可在日志中查看 `./gradlew assembleDebug --stacktrace` 的完整输出。
+
 ## 项目结构
 
 ```
 .
+├── .github/workflows/
+│   └── android-ci.yml           # GitHub Actions 自动构建
 ├── build.gradle                 # 根构建脚本（AGP 8.5.2）
 ├── settings.gradle              # 仓库与模块声明（含腾讯云镜像）
 ├── gradle.properties
+├── local.properties.example     # SDK 路径配置示例（复制为 local.properties）
 ├── gradlew / gradlew.bat        # Gradle Wrapper 脚本
 ├── gradle/wrapper/              # Wrapper 配置与 jar
 └── app/
