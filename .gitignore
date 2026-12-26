@@ -9,3 +9,5 @@ captures/
 *.aab
 *.keystore
 *.jks
+.gradle/
+build/
