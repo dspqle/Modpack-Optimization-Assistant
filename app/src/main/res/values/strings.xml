@@ -1,0 +1,87 @@
+<resources>
+    <string name="app_name">整合包优化助手</string>
+    <string name="subtitle">整合包一键优化 · Android 版</string>
+    <string name="version_tag">v1.1-beta</string>
+    <string name="select_folder">选择文件夹</string>
+    <string name="select_zip">选择压缩包</string>
+    <string name="no_selection">未选择文件夹...</string>
+    <string name="optimize_settings">优化设置</string>
+    <string name="profile_label">优化方案</string>
+    <string name="advanced_label">高级设置</string>
+    <string name="scan_files">检索文件</string>
+    <string name="start_optimize">开始优化</string>
+    <string name="restore_backup">恢复备份</string>
+    <string name="export_log">导出日志</string>
+    <string name="clear_log">清空</string>
+    <string name="about_author">关于作者</string>
+    <string name="app_update_netdisk">APP更新网盘</string>
+    <string name="app_update_netdisk_url" translatable="false">https://pan.baidu.com/s/1mJlxJ0EZzULwtnaIKwDEeQ?pwd=yhzs</string>
+    <string name="ai_share_log">AI分享日志</string>
+    <string name="ai_share_log_sub">选择实例并把日志分享给豆包 AI</string>
+    <string name="ai_share_doubao_url" translatable="false">https://www.doubao.com/chat/?channel=hw_db_csqixiang&amp;source=hw_db_csqixiang</string>
+    <string name="about_refs_title">引用内容</string>    <string name="about_ref_liquid_glass">液态玻璃效果</string>
+    <string name="about_ref_liquid_glass_url" translatable="false">https://github.com/Qyin24/qyin-liquid-glass</string>
+    <string name="about_ref_miuix">UI风格</string>
+    <string name="about_ref_miuix_url" translatable="false">https://github.com/compose-miuix-ui/miuix</string>
+    <string name="about_ref_video">参考</string>
+    <string name="about_ref_video_url" translatable="false">https://b23.tv/hUVD5DV</string>
+    <string name="config_logs">运行日志</string>
+    <string name="nav_home">主页</string>
+    <string name="nav_tools">功能</string>
+    <string name="nav_settings">设置</string>
+    <string name="nav_about">关于</string>
+    <string name="perm_denied">未获取 Shizuku/Root 权限</string>
+    <string name="perm_root">已获取 Root 权限</string>
+    <string name="perm_shizuku">已获取 Shizuku 权限</string>
+    <string name="get_root">获取 Root 权限</string>
+    <string name="get_shizuku">获取 Shizuku 权限</string>
+    <string name="custom_path_hint">自定义路径，如 /storage/emulated/0/FCL/.minecraft/</string>
+    <string name="add_custom_path">添加</string>
+    <string name="download_plan">下载优化方案</string>
+    <string name="download_plan_url" translatable="false">https://pan.quark.cn/s/63367b43a256</string>
+
+    <!-- 首次启动引导 -->
+    <string name="onb_welcome">欢迎使用</string>
+    <string name="onb_app_title">整合包优化助手</string>
+    <string name="onb_welcome_desc">一个专注于 Minecraft 整合包的\n一键优化工具</string>
+    <string name="onb_back">返回上一步</string>
+    <string name="onb_continue">继续</string>
+    <string name="onb_start">进入应用</string>
+
+    <!-- 欢迎页功能亮点 -->
+    <string name="onb_feat_opt_title">一键优化</string>
+    <string name="onb_feat_opt_sub">自动识别实例并写入性能配置</string>
+    <string name="onb_feat_backup_title">备份还原</string>
+    <string name="onb_feat_backup_sub">优化前自动备份，可一键恢复</string>
+    <string name="onb_feat_local_title">本地运行</string>
+    <string name="onb_feat_local_sub">所有处理均在设备本地完成</string>
+
+    <string name="onb_prep_title">开始前准备</string>
+    <string name="onb_prep_sub">确认以下准备项后即可开始使用</string>
+    <string name="onb_prep_env_title">已安装启动器</string>
+    <string name="onb_prep_env_sub">检测 FCL 或 Zalith Launcher 是否已安装</string>
+    <string name="onb_env_installed_both">已检测到 FCL · Zalith Launcher</string>
+    <string name="onb_env_installed_fcl">已检测到 FCL（Fold Craft Launcher）</string>
+    <string name="onb_env_installed_zl">已检测到 Zalith Launcher</string>
+    <string name="onb_env_none">未检测到 FCL 或 Zalith Launcher，请先安装</string>
+    <string name="onb_prep_perm_title">Root 或 Shizuku 权限</string>
+    <string name="onb_prep_perm_sub">检测 Root 或 Shizuku 权限是否可用</string>
+    <string name="onb_perm_root">已检测到 Root 权限</string>
+    <string name="onb_perm_shizuku">已检测到 Shizuku 授权</string>
+    <string name="onb_perm_none">未检测到 Root 或 Shizuku 权限</string>
+
+    <string name="onb_terms_title">协议与声明</string>
+    <string name="onb_terms_sub">请阅读并同意以下条款以继续</string>
+    <string name="onb_terms_user">用户协议</string>
+    <string name="onb_terms_disclaimer">免责声明</string>
+    <string name="onb_terms_privacy">隐私政策</string>
+    <string name="onb_terms_agree">我已仔细阅读并同意 用户协议 &amp; 免责声明 以及 隐私政策</string>
+    <string name="onb_terms_agree_short">我已阅读并同意以上协议</string>
+    <string name="onb_terms_hint">继续即表示您已阅读并接受上述协议，所有优化操作均在本地完成。</string>
+    <string name="onb_terms_user_body">整合包优化助手为免费工具，仅供个人学习与整合包优化使用。您应确保对所选整合包及其中模组拥有合法使用权，不得将本工具用于任何商业或违法用途。</string>
+    <string name="onb_terms_disclaimer_body">本工具会修改所选整合包目录中的配置文件，并在修改前自动创建备份。请在使用前确认已备份重要数据；因误操作、第三方模组或设备环境导致的任何直接或间接损失，均由使用者自行承担。</string>
+    <string name="onb_terms_privacy_body">本工具不会收集、上传或分享您的个人数据。所有目录扫描、配置优化与方案导入操作均在设备本地完成；Root / Shizuku 与存储权限仅用于读写您主动选择的整合包目录。</string>
+
+    <string name="onb_done_title">设置完成！</string>
+    <string name="onb_done_welcome">欢迎使用</string>
+</resources>

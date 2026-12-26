@@ -1,0 +1,35 @@
+<resources>
+    <!-- Miuix / HyperOS 风格深色配色（取自 miuix darkColorScheme） -->
+    <color name="brand">#277AF7</color>
+    <color name="brand_dark">#1E66D9</color>
+    <color name="brand_light">#2B3B54</color>
+    <color name="bg">#000000</color>
+    <color name="card">#242424</color>
+    <color name="text_main">#F2F2F2</color>
+    <color name="text_sub">#80FFFFFF</color>
+    <color name="dialog_summary">#CCFFFFFF</color>
+    <color name="section">#787E96</color>
+    <color name="border">#393939</color>
+    <color name="input_bg">#2D2D2D</color>
+    <color name="log_bg">#0C0D10</color>
+    <color name="log_text">#D5DAE2</color>
+    <color name="ok">#32D583</color>
+    <color name="warn">#FFB020</color>
+    <color name="err">#F12522</color>
+    <color name="ripple">#26FFFFFF</color>
+    <color name="ripple_on_brand">#40FFFFFF</color>
+    <color name="danger_bg">#3A1E20</color>
+    <color name="switch_off">#434343</color>
+    <color name="checkbox_off">#434343</color>
+    <color name="btn_secondary_bg">#434343</color>
+    <color name="btn_secondary_text">#D9D9D9</color>
+    <color name="switch_thumb_off">#8E8E93</color>
+    <color name="switch_thumb_on">#FFFFFF</color>
+    <!-- 底部导航与主页状态卡片 -->
+    <color name="nav_bg">#242424</color>
+    <color name="nav_selected">#3A3A3C</color>
+    <color name="status_bad_bg">#3A1A1C</color>
+    <color name="status_bad_accent">#FF4D57</color>
+    <color name="status_ok_bg">#12301F</color>
+    <color name="status_ok_accent">#32D583</color>
+</resources>
