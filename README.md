@@ -1,4 +1,4 @@
-# 整合包优化助手（Pack Optimizer）
+# 整合包优化助手（Modpack Optimization Assistant）
 
 > 面向 Android 的 Minecraft 整合包一键优化工具：自动扫描 FCL / Zalith Launcher 实例，识别游戏版本与加载器，按可自由配置的优化方案完成配置部署，并自动备份、支持一键恢复与 AI 日志诊断。
 
