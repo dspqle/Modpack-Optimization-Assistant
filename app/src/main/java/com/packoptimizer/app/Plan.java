@@ -54,6 +54,8 @@ public class Plan {
         public boolean autoFixConflicts = false;
         /** 清单型方案：不做联网下载，直接把方案 zip 内文件解压覆盖到目标目录 */
         public boolean unpackOnly = false;
+        /** CurseForge 整合包模式：下载方案包同级 zip 中的模组并释放 overrides */
+        public boolean cursePack = false;
 
         public JSONObject toJson() {
             JSONObject o = new JSONObject();
@@ -63,6 +65,7 @@ public class Plan {
                 o.put("overwriteConfigs", overwriteConfigs);
                 o.put("autoFixConflicts", autoFixConflicts);
                 o.put("unpackOnly", unpackOnly);
+                o.put("cursePack", cursePack);
             } catch (Exception ignored) {}
             return o;
         }
@@ -75,6 +78,7 @@ public class Plan {
             s.overwriteConfigs = o.optBoolean("overwriteConfigs", s.overwriteConfigs);
             s.autoFixConflicts = o.optBoolean("autoFixConflicts", s.autoFixConflicts);
             s.unpackOnly = o.optBoolean("unpackOnly", s.unpackOnly);
+            s.cursePack = o.optBoolean("cursePack", s.cursePack);
             return s;
         }
     }
@@ -82,7 +86,6 @@ public class Plan {
     public static class ModRule {
         public String name = "";
         public String module = MOD_BOOT;
-        public String side = "both";
         public List<String> versions = new ArrayList<>();
         public List<String> loaders = new ArrayList<>();
         public List<String> detectKeywords = new ArrayList<>();
@@ -95,7 +98,6 @@ public class Plan {
             try {
                 o.put("name", name);
                 o.put("module", module);
-                o.put("side", side);
                 o.put("versions", new JSONArray(versions));
                 o.put("loaders", new JSONArray(loaders));
                 o.put("detectKeywords", new JSONArray(detectKeywords));
@@ -110,7 +112,6 @@ public class Plan {
             ModRule r = new ModRule();
             r.name = o.optString("name", "");
             r.module = o.optString("module", MOD_BOOT);
-            r.side = o.optString("side", "both");
             r.versions = strList(o.optJSONArray("versions"));
             r.loaders = strList(o.optJSONArray("loaders"));
             r.detectKeywords = strList(o.optJSONArray("detectKeywords"));
@@ -129,7 +130,6 @@ public class Plan {
         public String path = "";
         public String content = "";
         public String strategy = "create_only"; // create_only | overwrite | append_if_missing
-        public String side = "both";
         public String module = "";
         public boolean enabled = true;
         public String note = "";
@@ -140,7 +140,6 @@ public class Plan {
                 o.put("path", path);
                 o.put("content", content);
                 o.put("strategy", strategy);
-                o.put("side", side);
                 o.put("module", module);
                 o.put("enabled", enabled);
                 o.put("note", note);
@@ -153,7 +152,6 @@ public class Plan {
             r.path = o.optString("path", "");
             r.content = o.optString("content", "");
             r.strategy = o.optString("strategy", "create_only");
-            r.side = o.optString("side", "both");
             r.module = o.optString("module", "");
             r.enabled = o.optBoolean("enabled", true);
             r.note = o.optString("note", "");
@@ -290,12 +288,6 @@ public class Plan {
             if (!k.isEmpty() && n.contains(k.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
-    }
-
-    public static String sideLabel(String side) {
-        if ("client".equals(side)) return "客户端";
-        if ("server".equals(side)) return "服务端";
-        return "双端";
     }
 
     public static String moduleLabel(String module) {

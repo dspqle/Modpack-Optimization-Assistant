@@ -4,7 +4,6 @@ import android.content.pm.PackageManager;
 
 import rikka.shizuku.Shizuku;
 
-import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -16,10 +15,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 通过 Root(su) 或 Shizuku 以高权限访问启动器私有目录。
@@ -30,18 +30,34 @@ public final class PrivilegedIO {
     public static final String FCL_SHARED = "/storage/emulated/0/FCL/.minecraft";
     public static final String FCL_PRIVATE = "/storage/emulated/0/Android/data/com.tungsten.fcl/files/.minecraft";
     public static final String ZL_PRIVATE = "/storage/emulated/0/Android/data/com.movtery.zalithlauncher.v2/files/.minecraft";
+    /**
+     * ZL 共有（公共）目录：ZL2 没有固定的公共游戏目录，默认使用私有目录，
+     * 公共目录由用户在「游戏路径管理 → 添加新路径」中从 /storage/emulated/0 选取。
+     * 这里给出常见路径，并在提权就绪后自动探测实际存在的公共 .minecraft 目录。
+     */
+    public static final String ZL_SHARED = "/storage/emulated/0/ZalithLauncher/.minecraft";
+    public static final String[] ZL_SHARED_CANDIDATES = {
+            ZL_SHARED,
+            "/storage/emulated/0/ZalithLauncher2/.minecraft",
+            "/storage/emulated/0/games/.minecraft",
+            "/storage/emulated/0/.minecraft"
+    };
     /** FCL 启动器日志目录（FCLPath.LOG_DIR）与最新游戏日志（FCLPath.LATEST_GAME_LOG） */
     public static final String FCL_LOG_DIR = "/storage/emulated/0/FCL/log";
     public static final String FCL_LATEST_GAME_LOG = FCL_LOG_DIR + "/latest_game.log";
 
-    public static final String[] LAUNCHER_DIRS = {FCL_SHARED, FCL_PRIVATE, ZL_PRIVATE};
-    public static final String[] LAUNCHER_LABELS = {"FCL 共有目录", "FCL 私有目录", "ZL 私有目录"};
+    public static final String[] LAUNCHER_DIRS = {FCL_SHARED, FCL_PRIVATE, ZL_PRIVATE, ZL_SHARED};
+    public static final String[] LAUNCHER_LABELS = {"FCL 共有目录", "FCL 私有目录", "ZL 私有目录", "ZL 共有目录"};
 
     public static final int MODE_NONE = 0;
     public static final int MODE_ROOT = 1;
     public static final int MODE_SHIZUKU = 2;
 
     public static volatile int mode = MODE_NONE;
+    /** Shizuku 服务运行身份 UID：0=Root，2000=Shell，-1=尚未探测 */
+    private static volatile int shizukuUid = -1;
+    /** 自动探测到的 ZL 共有目录缓存 */
+    private static volatile String zlSharedResolved = null;
 
     private static final int MAX_SINGLE_FILE = 256 * 1024 * 1024;
     private static final long MAX_TOTAL_BYTES = 3L * 1024 * 1024 * 1024;
@@ -56,21 +72,30 @@ public final class PrivilegedIO {
     public static String modeLabel() {
         switch (mode) {
             case MODE_ROOT: return "Root 权限（已跳过 Shizuku）";
-            case MODE_SHIZUKU: return "Shizuku 权限";
+            case MODE_SHIZUKU:
+                if (shizukuUid == 0) return "Shizuku 权限（Root 身份）";
+                if (shizukuUid > 0) return "Shizuku 权限（Shell 身份）";
+                return "Shizuku 权限";
             default: return "未授权";
         }
     }
 
-    /** 检测 su Root 权限 */
+    /** 检测 su Root 权限（依次探测 PATH 与常见 su 路径，授权被拒时不再重复弹窗） */
     public static boolean detectRoot() {
-        try {
-            Process p = new ProcessBuilder("su", "-c", "id").start();
-            String out = drainToString(p, 4096, 5000);
-            p.waitFor(5, TimeUnit.SECONDS);
-            return out.contains("uid=0");
-        } catch (Throwable t) {
-            return false;
+        String[] candidates = {"su", "/system/bin/su", "/system/xbin/su", "/sbin/su", "/vendor/bin/su"};
+        for (String su : candidates) {
+            try {
+                Process p = new ProcessBuilder(su, "-c", "id").start();
+                String out = drainToString(p, 4096, 5000);
+                p.waitFor(5, TimeUnit.SECONDS);
+                return out.contains("uid=0");
+            } catch (IOException notFound) {
+                // 当前路径没有 su，继续尝试下一个候选路径
+            } catch (Throwable t) {
+                return false;
+            }
         }
+        return false;
     }
 
     /** 检测 Shizuku 服务 Binder 是否已就绪（已安装并启动服务） */
@@ -112,31 +137,172 @@ public final class PrivilegedIO {
         return mode == MODE_ROOT || (mode == MODE_SHIZUKU && shizukuGranted());
     }
 
+    /** Shizuku 服务以 Root（UID 0）身份运行 */
+    public static boolean isShizukuRoot() {
+        return mode == MODE_SHIZUKU && shizukuUid == 0;
+    }
+
+    public static int shizukuUid() {
+        return shizukuUid;
+    }
+
+    /** 在后台线程探测 Shizuku 服务的运行身份（Root UID 0 / Shell UID 2000） */
+    public static int detectShizukuIdentity() {
+        if (mode != MODE_SHIZUKU || !shizukuGranted()) {
+            return -1;
+        }
+        try {
+            int uid = Shizuku.getUid();
+            if (uid >= 0) {
+                shizukuUid = uid;
+                return uid;
+            }
+        } catch (Throwable ignored) {
+            // 回退到 id 命令探测
+        }
+        try {
+            String out = exec("id", 5000);
+            Matcher m = Pattern.compile("uid=(\\d+)").matcher(out);
+            if (m.find()) {
+                shizukuUid = Integer.parseInt(m.group(1));
+            }
+        } catch (Throwable ignored) {
+        }
+        return shizukuUid;
+    }
+
     private static Process launch(String cmd) throws IOException {
         if (mode == MODE_ROOT) {
             return new ProcessBuilder("su", "-c", cmd).start();
         }
         if (mode == MODE_SHIZUKU && shizukuGranted()) {
-            return Shizuku.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+            // 统一使用绝对路径 /system/bin/sh；Shizuku Shell 身份即可访问共享存储与 Android/data
+            return openShizukuProcess(new String[]{"/system/bin/sh", "-c", cmd});
         }
         throw new IOException("尚未获取 Root 或 Shizuku 权限");
     }
 
-    private static String drainToString(Process p, int limit, long timeoutMs) {
+    /**
+     * 启动 Shizuku 远程进程并立即校验三条流通道。
+     * ShizukuRemoteProcess 在进程运行期间取流可能抛出 RuntimeException，这里统一转换为 IOException，
+     * 避免异常越过 JNI 边界变成无信息的“提权扫描命令执行异常”。
+     */
+    private static Process openShizukuProcess(String[] argv) throws IOException {
+        Process p;
+        try {
+            p = Shizuku.newProcess(argv, null, null);
+        } catch (Throwable t) {
+            throw new IOException("Shizuku 启动进程失败: " + t, t);
+        }
+        try {
+            p.getInputStream();
+            p.getErrorStream();
+            p.getOutputStream();
+        } catch (Throwable t) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+            throw new IOException("Shizuku 进程通道初始化失败: " + t, t);
+        }
+        return p;
+    }
+
+    /** 等待线程句柄：规避 ShizukuRemoteProcess.exitValue / waitFor(timeout) 抛 RuntimeException 的问题 */
+    private static final class ProcWait {
+        final Object lock = new Object();
+        boolean done;
+        int exitCode = Integer.MIN_VALUE;
+        Throwable error;
+    }
+
+    private static ProcWait startWait(final Process p) {
+        final ProcWait w = new ProcWait();
+        Thread t = new Thread(() -> {
+            int code = Integer.MIN_VALUE;
+            Throwable err = null;
+            try {
+                code = p.waitFor();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                err = e;
+            } catch (Throwable t2) {
+                err = t2;
+            }
+            synchronized (w.lock) {
+                w.exitCode = code;
+                w.error = err;
+                w.done = true;
+                w.lock.notifyAll();
+            }
+        }, "pio-wait");
+        t.setDaemon(true);
+        t.start();
+        return w;
+    }
+
+    /**
+     * 等待进程结束（阻塞 waitFor 线程），支持超时与扫描取消。
+     * 超时或取消时销毁远端进程；返回的 ProcWait 中 done/exitCode 为最终状态。
+     */
+    private static ProcWait waitProcess(Process p, long timeoutMs, long taskId, boolean[] cancelledOut) {
+        ProcWait w = startWait(p);
+        long deadline = System.currentTimeMillis() + Math.max(100L, timeoutMs);
+        boolean cancelled = false;
+        boolean done;
+        synchronized (w.lock) {
+            while (!w.done) {
+                if (taskId != 0 && RustScanner.isCancelRequested(taskId)) {
+                    cancelled = true;
+                    break;
+                }
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0) break;
+                try {
+                    w.lock.wait(Math.min(rem, taskId != 0 ? 40 : 150));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            done = w.done;
+        }
+        if (!done) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+            long until = System.currentTimeMillis() + 400;
+            synchronized (w.lock) {
+                while (!w.done) {
+                    long rem = until - System.currentTimeMillis();
+                    if (rem <= 0) break;
+                    try { w.lock.wait(rem); } catch (InterruptedException e) { break; }
+                }
+                done = w.done;
+            }
+        }
+        if (cancelledOut != null) cancelledOut[0] = cancelled;
+        return w;
+    }
+
+    private static String drainToString(Process p, int limit, long timeoutMs) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
-        Thread t1 = drainAsync(p.getInputStream(), out, limit);
-        Thread t2 = drainAsync(p.getErrorStream(), err, limit);
+        Thread t1;
+        Thread t2;
         try {
-            p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
+            t1 = drainAsync(p.getInputStream(), out, limit);
+            t2 = drainAsync(p.getErrorStream(), err, limit);
+        } catch (Throwable t) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+            throw new IOException("读取提权进程输出流失败: " + t, t);
         }
+        ProcWait w = waitProcess(p, timeoutMs, 0, null);
         try { t1.join(1000); } catch (InterruptedException ignored) {}
         try { t2.join(1000); } catch (InterruptedException ignored) {}
-        if (p.isAlive()) p.destroy();
+        if (!w.done) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+        }
         String s = new String(out.toByteArray(), StandardCharsets.UTF_8);
         if (s.trim().isEmpty()) s = new String(err.toByteArray(), StandardCharsets.UTF_8);
+        if (w.error != null && s.trim().isEmpty()) {
+            s = "进程等待异常: " + w.error;
+        }
         return s;
     }
 
@@ -222,11 +388,14 @@ public final class PrivilegedIO {
     public static void copyDirToLocal(String remote, File local) throws IOException {
         if (!local.exists() && !local.mkdirs()) throw new IOException("无法创建本地目录: " + local);
         Process p = launch("tar -C " + q(remote) + " -cf - . 2>/dev/null");
-        untar(p.getInputStream(), local);
         try {
-            if (!p.waitFor(60, TimeUnit.SECONDS)) p.destroy();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            untar(p.getInputStream(), local);
+            ProcWait w = waitProcess(p, 60000, 0, null);
+            if (!w.done) throw new IOException("读取远端目录超时");
+        } catch (RuntimeException e) {
+            throw new IOException("读取远端目录失败: " + e, e);
+        } finally {
+            try { p.destroy(); } catch (Throwable ignored) {}
         }
     }
 
@@ -251,14 +420,35 @@ public final class PrivilegedIO {
                 pack.getInputStream().close();
                 unpack.getOutputStream().close();
                 String err = readErr(unpack.getErrorStream());
-                boolean done = unpack.waitFor(60, TimeUnit.SECONDS);
-                if (!done || unpack.exitValue() != 0) throw new IOException("写回失败: " + err.trim());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("写回被中断", e);
+                ProcWait w = waitProcess(unpack, 60000, 0, null);
+                if (!w.done || w.exitCode != 0) throw new IOException("写回失败: " + err.trim());
+            } catch (RuntimeException e) {
+                throw new IOException("写回通道异常: " + e, e);
             } finally {
-                pack.destroy();
-                unpack.destroy();
+                try { pack.destroy(); } catch (Throwable ignored) {}
+                try { unpack.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** 删除高权限远端目录中的指定文件（disabled.json 重命名后清理旧的 .jar） */
+    public static void removeRemoteFiles(String remote, Set<String> relPaths) throws IOException {
+        if (relPaths == null || relPaths.isEmpty()) return;
+        List<String> safe = new ArrayList<>();
+        for (String p : relPaths) {
+            if (p == null || p.isEmpty() || p.startsWith("/") || p.contains("..")) continue;
+            safe.add(p);
+        }
+        for (int i = 0; i < safe.size(); i += 40) {
+            List<String> batch = safe.subList(i, Math.min(i + 40, safe.size()));
+            StringBuilder cmd = new StringBuilder("rm -f --");
+            for (String s : batch) {
+                cmd.append(' ').append(q(remote.endsWith("/") ? remote + s : remote + "/" + s));
+            }
+            String out = exec(cmd.toString(), 30000);
+            // exec 在命令失败时通常返回空；rm -f 不存在文件也返回 0
+            if (out != null && out.contains("Permission denied")) {
+                throw new IOException("无法删除实例中的旧文件: " + out.trim());
             }
         }
     }
@@ -374,632 +564,195 @@ public final class PrivilegedIO {
         }
     }
 
-    /** 一次高权限调用获取多个目录的存在/可写状态：值 bit0=存在，bit1=可写 */
-    public static Map<String, Integer> dirStatus(List<String> paths) throws IOException {
+    /** 单个目录的访问探测结果 */
+    public static class DirProbe {
+        public boolean exists;
+        public boolean readable;
+        public boolean writable;
+        public boolean denied;
+        public String reason = "";
+
+        public boolean available() {
+            return exists && readable && !denied;
+        }
+    }
+
+    /**
+     * 一次高权限调用探测多个目录：是否存在、可列目录（可读）、可写、是否被权限拒绝。
+     * 返回标志位：bit0=存在, bit1=可读(可列目录), bit2=可写, bit3=被权限拒绝。
+     */
+    public static Map<String, DirProbe> probeDirs(List<String> paths) throws IOException {
+        Map<String, DirProbe> map = new LinkedHashMap<>();
+        if (paths == null || paths.isEmpty()) return map;
         StringBuilder sb = new StringBuilder("for d in");
         for (String p : paths) sb.append(' ').append(q(p));
-        sb.append("; do if [ -d \"$d\" ]; then if [ -w \"$d\" ]; then printf 'D\\t%s\\t3\\n' \"$d\"; else printf 'D\\t%s\\t1\\n' \"$d\"; fi; else printf 'D\\t%s\\t0\\n' \"$d\"; fi; done");
-        String out = exec(sb.toString(), 15000);
-        Map<String, Integer> map = new LinkedHashMap<>();
+        sb.append("; do ");
+        sb.append("if [ -d \"$d\" ]; then f=1; r=0; dn=0; msg=\"\"; ");
+        sb.append("err=$(ls \"$d\" 2>&1 >/dev/null); ");
+        sb.append("if [ $? -eq 0 ]; then r=1; else case \"$err\" in *ermission*|*permitted*|*EACCES*) dn=1; msg=permission_denied;; *) msg=$(printf '%s' \"$err\" | tr '\\t\\n' '  ');; esac; fi; ");
+        sb.append("[ \"$r\" = 1 ] && f=$((f+2)); ");
+        sb.append("[ \"$r\" = 1 ] && [ -w \"$d\" ] && f=$((f+4)); ");
+        sb.append("[ \"$dn\" = 1 ] && f=$((f+8)); ");
+        sb.append("printf 'D\\t%s\\t%s\\t%s\\n' \"$d\" \"$f\" \"$msg\"; ");
+        sb.append("elif [ -e \"$d\" ]; then printf 'D\\t%s\\t0\\tnot_dir\\n' \"$d\"; ");
+        sb.append("else err=$(ls -d \"$d\" 2>&1 >/dev/null); ");
+        sb.append("case \"$err\" in *ermission*|*permitted*|*EACCES*) printf 'D\\t%s\\t8\\tpermission_denied\\n' \"$d\";; ");
+        sb.append("*) printf 'D\\t%s\\t0\\tnot_found\\n' \"$d\";; esac; fi; done");
+        String out = exec(sb.toString(), 20000);
         for (String line : out.split("\n")) {
             if (!line.startsWith("D\t")) continue;
-            int last = line.lastIndexOf('\t');
-            if (last <= 2) continue;
-            String path = line.substring(2, last);
+            String[] parts = line.split("\t", 4);
+            if (parts.length < 3) continue;
+            String path = parts[1];
+            int f;
             try {
-                map.put(path, Integer.parseInt(line.substring(last + 1).trim()));
+                f = Integer.parseInt(parts[2].trim());
             } catch (NumberFormatException ignored) {
+                continue;
             }
+            DirProbe d = new DirProbe();
+            d.exists = (f & 1) != 0;
+            d.readable = (f & 2) != 0;
+            d.writable = (f & 4) != 0;
+            d.denied = (f & 8) != 0;
+            d.reason = parts.length >= 4 ? parts[3].trim() : "";
+            if (d.denied && d.reason.isEmpty()) d.reason = "permission_denied";
+            if (!d.exists && d.denied) d.reason = "permission_denied";
+            if (!d.exists && d.reason.isEmpty()) d.reason = "not_found";
+            map.put(path, d);
         }
         return map;
     }
 
-    /** 单个实例的扫描元数据（按 FCL 版本解析规则补充） */
-    public static class InstanceMeta {
-        /** V = FCL/ZL 版本目录(versions/<id>)，D = 普通实例目录 */
-        public String type = "D";
-        /** 实例所属的启动器目录（.minecraft 根目录） */
-        public String rootDir = "";
-        /** 实际运行目录：隔离版本为版本目录本身，未隔离版本为 .minecraft 根目录 */
-        public String runDir = "";
-        /** FCL 解析出的 jar 标识（json 的 jar 字段 / inheritsFrom 链 / 版本 id） */
-        public String jarId = "";
-        public boolean jarExists = false;
-        /** 被 FCL 禁用/旧版后缀的模组文件名（.disabled / .old） */
-        public final List<String> disabledMods = new ArrayList<>();
+    /** 一次高权限调用获取多个目录的存在/可写状态：值 bit0=存在，bit1=可写 */
+    public static Map<String, Integer> dirStatus(List<String> paths) throws IOException {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        for (Map.Entry<String, DirProbe> e : probeDirs(paths).entrySet()) {
+            DirProbe p = e.getValue();
+            int v = p.exists ? (p.writable && !p.denied ? 3 : 1) : 0;
+            map.put(e.getKey(), v);
+        }
+        return map;
     }
 
-    /** 批量扫描回调 */
-    public interface ScanListener {
-        void onRoot(String root, boolean exists);
-        void onInstance(String remotePath, File mirror, List<String> jars, List<String> jsons,
-                        InstanceMeta meta);
+    /** 最近一次自动探测到的 ZL 共有目录（未探测时返回默认候选 ZL_SHARED） */
+    public static String cachedZlSharedPath() {
+        String p = zlSharedResolved;
+        return (p != null && !p.isEmpty()) ? p : ZL_SHARED;
     }
 
     /**
-     * 单次高权限 shell 调用扫描全部启动器目录：
-     * 设备端一次性枚举候选实例并输出元数据，本地按同样的镜像结构落盘后交给识别引擎。
+     * 自动探测 ZL 共有目录：依次检查常见候选路径与 /storage/emulated/0/ 下的一级公共
+     * .minecraft 目录（排除 FCL），找到即缓存并返回；未找到返回默认候选 ZL_SHARED。
      */
-    public static void batchScan(List<String> roots, File workRoot, ScanListener listener) throws IOException {
-        if (!isReady()) throw new IOException("尚未获取 Root 或 Shizuku 权限");
-        if (!workRoot.exists() && !workRoot.mkdirs()) throw new IOException("无法创建扫描缓存目录");
-        StringBuilder cmd = new StringBuilder(SCAN_SCRIPT);
-        for (String r : roots) cmd.append("\nscan_root ").append(q(r));
-        cmd.append('\n');
-        Process p = launch(cmd.toString());
-        Thread errDrain = drainAsync(p.getErrorStream(), new ByteArrayOutputStream(), 1024 * 1024);
-        Set<String> seen = new java.util.LinkedHashSet<>();
-        int id = 0;
-        String current = null;
-        File currentDir = null;
-        List<String> currentJars = new ArrayList<>();
-        List<String> currentJsons = new ArrayList<>();
-        InstanceMeta currentMeta = null;
+    public static String resolveZlShared() {
+        String cached = zlSharedResolved;
+        if (cached != null && !cached.isEmpty() && isDir(cached)) return cached;
+        if (!isReady()) return ZL_SHARED;
         try {
-            InputStream in = new BufferedInputStream(p.getInputStream(), 65536);
-            ScanLineReader lr = new ScanLineReader(in);
-            String line;
-            while ((line = lr.readLine()) != null) {
-                if (line.isEmpty()) continue;
-                int tab = line.indexOf('\t');
-                String tag = tab < 0 ? line : line.substring(0, tab);
-                String rest = tab < 0 ? "" : line.substring(tab + 1);
-                switch (tag) {
-                    case "R": {
-                        int t2 = rest.lastIndexOf('\t');
-                        if (t2 > 0) {
-                            String root = rest.substring(0, t2);
-                            listener.onRoot(root, "1".equals(rest.substring(t2 + 1).trim()));
-                        }
-                        break;
-                    }
-                    case "I": {
-                        // 格式: I\t<remotePath>\t<rootDir>\t<type>
-                        int t3 = rest.lastIndexOf('\t');
-                        int t2 = t3 > 0 ? rest.lastIndexOf('\t', t3 - 1) : -1;
-                        InstanceMeta meta = new InstanceMeta();
-                        if (t2 > 0 && t3 > t2) {
-                            current = rest.substring(0, t2);
-                            meta.rootDir = rest.substring(t2 + 1, t3);
-                            meta.type = rest.substring(t3 + 1).trim();
-                        } else {
-                            current = rest;
-                        }
-                        if (meta.runDir.isEmpty()) meta.runDir = current;
-                        currentMeta = meta;
-                        currentDir = new File(workRoot, "m_" + (id++));
-                        currentDir.mkdirs();
-                        currentJars = new ArrayList<>();
-                        currentJsons = new ArrayList<>();
-                        break;
-                    }
-                    case "JID": {
-                        // JID\t<versionId>\t<resolvedJarId>\t<exists 0|1>
-                        if (currentMeta == null) break;
-                        int t1 = rest.indexOf('\t');
-                        int t2 = t1 > 0 ? rest.indexOf('\t', t1 + 1) : -1;
-                        if (t1 > 0 && t2 > t1) {
-                            currentMeta.jarId = rest.substring(t1 + 1, t2).trim();
-                            currentMeta.jarExists = "1".equals(rest.substring(t2 + 1).trim());
-                        }
-                        break;
-                    }
-                    case "RUN":
-                        if (currentMeta != null && !rest.trim().isEmpty()) currentMeta.runDir = rest.trim();
-                        break;
-                    case "JAR":
-                        if (current != null && !rest.isEmpty()) currentJars.add(rest);
-                        break;
-                    case "JSON":
-                        if (current != null && !rest.isEmpty()) currentJsons.add(rest);
-                        break;
-                    case "E":
-                        if (current != null && currentDir != null && currentMeta != null) {
-                            if (currentMeta.runDir.isEmpty()) currentMeta.runDir = current;
-                            if (seen.add(current)) {
-                                listener.onInstance(current, currentDir,
-                                        new ArrayList<>(currentJars), new ArrayList<>(currentJsons),
-                                        currentMeta);
-                            } else ZipHelper.deleteRecursive(currentDir);
-                        }
-                        current = null;
-                        currentDir = null;
-                        currentMeta = null;
-                        break;
-                    case "X":
-                        if (currentDir != null && safeRel(rest, false)) new File(currentDir, rest).mkdirs();
-                        break;
-                    case "F": {
-                        int t2 = rest.lastIndexOf('\t');
-                        long size = parseSize(rest, t2);
-                        String name = t2 > 0 ? rest.substring(0, t2) : "";
-                        File f = (currentDir != null && safeRel(name, false)) ? new File(currentDir, name) : null;
-                        copyExact(in, size, f);
-                        break;
-                    }
-                    case "V": {
-                        int t2 = rest.lastIndexOf('\t');
-                        long size = parseSize(rest, t2);
-                        String rel = t2 > 0 ? rest.substring(0, t2) : "";
-                        File f = (currentDir != null && safeRel(rel, true)) ? new File(currentDir, "versions/" + rel) : null;
-                        copyExact(in, size, f);
-                        break;
-                    }
-                    case "M":
-                        if (currentDir != null && safeRel(rest, false)) {
-                            String low = rest.toLowerCase(Locale.ROOT);
-                            if (low.endsWith(".jar") || low.endsWith(".zip") || low.endsWith(".litemod")) {
-                                touch(new File(currentDir, "mods/" + rest));
-                            }
-                        }
-                        break;
-                    case "MD":
-                        // FCL ModManager 识别但已禁用的模组（.disabled / .old）
-                        if (currentDir != null && safeRel(rest, false)) {
-                            touch(new File(currentDir, "mods/" + rest));
-                            if (currentMeta != null) currentMeta.disabledMods.add(rest);
-                        }
-                        break;
-                    case "C":
-                        if (currentDir != null && safeRel(rest, false) && !rest.startsWith(".")) {
-                            touch(new File(currentDir, "config/" + rest));
-                        }
-                        break;
-                    case "J":
-                        if (currentDir != null && safeRel(rest, true)) {
-                            touch(new File(currentDir, "versions/" + rest));
-                        }
-                        break;
-                    case "L":
-                    case "LS": {
-                        if (currentDir == null) break;
-                        String rel = libRel(rest);
-                        if (rel != null) new File(currentDir, "libraries/" + rel).mkdirs();
-                        break;
-                    }
-                    default:
-                        break;
+            StringBuilder sb = new StringBuilder("for d in");
+            for (String p : ZL_SHARED_CANDIDATES) sb.append(' ').append(q(p));
+            sb.append("; do [ -d \"$d\" ] && { printf '%s\\n' \"$d\"; exit 0; }; done; ");
+            sb.append("for d in /storage/emulated/0/*/.minecraft; do [ -d \"$d\" ] || continue; ");
+            sb.append("case \"$d\" in /storage/emulated/0/FCL/*) continue;; esac; ");
+            sb.append("printf '%s\\n' \"$d\"; exit 0; done; true");
+            String out = exec(sb.toString(), 12000);
+            for (String line : out.split("\n")) {
+                String p = line.trim();
+                if (p.startsWith("/") && p.endsWith("/.minecraft")) {
+                    zlSharedResolved = p;
+                    return p;
                 }
             }
-            boolean done = false;
-            try {
-                done = p.waitFor(60, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            if (!done) p.destroy();
-        } finally {
-            p.destroy();
-            try { errDrain.join(500); } catch (InterruptedException ignored) {}
+        } catch (Throwable ignored) {
         }
+        return ZL_SHARED;
     }
 
-    private static long parseSize(String rest, int tabIdx) throws IOException {
-        if (tabIdx <= 0 || tabIdx + 1 >= rest.length()) throw new IOException("扫描数据格式异常");
+    /**
+     * 供 Rust 扫描核心调用：以 Root / Shizuku 权限执行枚举脚本并返回完整字节输出。
+     * 脚本通过标准输入送入 `sh -s`，避免超长命令行参数在 su -c 下失败；
+     * 过程错误不会抛异常，而是以 `#ERROR\t<原因>\n` 返回，方便日志直接显示。
+     */
+    public static byte[] execScan(String script, long timeoutMs) {
+        return execScan(script, timeoutMs, 0L);
+    }
+
+    public static byte[] execScan(String script, long timeoutMs, long taskId) {
         try {
-            long size = Long.parseLong(rest.substring(tabIdx + 1).trim());
-            if (size < 0 || size > 8L * 1024 * 1024) throw new IOException("元数据文件超出安全上限");
-            return size;
-        } catch (NumberFormatException e) {
-            throw new IOException("扫描数据格式异常");
+            return execScanInternal(script, timeoutMs, taskId);
+        } catch (Throwable t) {
+            return scanError("提权执行异常: " + t);
         }
     }
 
-    private static boolean safeRel(String rel, boolean allowSlash) {
-        if (rel == null || rel.isEmpty() || rel.startsWith("/") || rel.contains("..")) return false;
-        return allowSlash || !rel.contains("/");
-    }
-
-    private static String libRel(String abs) {
-        String p = abs.replace('\\', '/');
-        int i = p.lastIndexOf("/libraries/");
-        if (i < 0) return null;
-        String rel = p.substring(i + "/libraries/".length());
-        return safeRel(rel, true) ? rel : null;
-    }
-
-    private static void copyExact(InputStream in, long size, File target) throws IOException {
-        OutputStream os = null;
+    private static byte[] execScanInternal(String script, long timeoutMs, long taskId) {
+        final int limit = 64 * 1024 * 1024;
+        Process p;
         try {
-            if (target != null) {
-                File parent = target.getParentFile();
-                if (parent != null && !parent.exists()) parent.mkdirs();
-                os = new BufferedOutputStream(new FileOutputStream(target));
-            }
-            byte[] buf = new byte[16384];
-            long left = size;
-            while (left > 0) {
-                int n = in.read(buf, 0, (int) Math.min(buf.length, left));
-                if (n == -1) throw new IOException("扫描数据不完整");
-                if (os != null) os.write(buf, 0, n);
-                left -= n;
-            }
-        } finally {
-            if (os != null) try { os.close(); } catch (IOException ignored) {}
-        }
-        int nl = in.read();
-        if (nl == '\r') in.read();
-    }
-
-    private static final class ScanLineReader {
-        private final InputStream in;
-        private final ByteArrayOutputStream buf = new ByteArrayOutputStream(256);
-
-        ScanLineReader(InputStream in) {
-            this.in = in;
-        }
-
-        String readLine() throws IOException {
-            buf.reset();
-            int c = -1;
-            while ((c = in.read()) != -1) {
-                if (c == '\n') break;
-                buf.write(c);
-            }
-            if (c == -1 && buf.size() == 0) return null;
-            String s = new String(buf.toByteArray(), StandardCharsets.UTF_8);
-            if (s.endsWith("\r")) s = s.substring(0, s.length() - 1);
-            return s;
-        }
-    }
-
-    /** 设备端一次执行：枚举候选整合包并输出识别所需的元数据 */
-    private static final String SCAN_SCRIPT = """
-            is_inst() {
-              [ -d "$1/mods" ] || [ -d "$1/config" ] || [ -f "$1/options.txt" ] || [ -f "$1/server.properties" ] || [ -f "$1/manifest.json" ] || [ -f "$1/modrinth.index.json" ] || [ -f "$1/mmc-pack.json" ] || [ -f "$1/instance.cfg" ] || [ -f "$1/instance.toml" ]
-            }
-            has_ver_file() {
-              for f in "$1"/*.jar "$1"/*.json; do [ -f "$f" ] && return 0; done
-              return 1
-            }
-            copy_file() {
-              sz=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
-              [ -n "$sz" ] || return 0
-              if [ "$sz" -le 2097152 ]; then
-                printf '%s\\t%s\\t%s\\n' "$2" "$3" "$sz"
-                cat "$1"
-                printf '\\n'
-              fi
-            }
-            get_field() {
-              [ -f "$1" ] || return 0
-              grep -o "\\"$2\\"[[:space:]]*:[[:space:]]*\\"[^\\"]*\\"" "$1" 2>/dev/null | head -1 | sed 's/.*:[[:space:]]*"//; s/"$//'
-            }
-            resolve_jar_id() {
-              vers="$1"; cur="$2"; i=0
-              while [ "$i" -lt 8 ]; do
-                jf="$vers/$cur/$cur.json"
-                [ -f "$jf" ] || { echo ""; return 0; }
-                jid=$(get_field "$jf" jar)
-                [ -n "$jid" ] && { echo "$jid"; return 0; }
-                inh=$(get_field "$jf" inheritsFrom)
-                if [ -n "$inh" ]; then cur="$inh"; i=$((i+1)); continue; fi
-                echo "$cur"; return 0
-              done
-              echo "$cur"
-            }
-            emit_libs() {
-              lib="$1/libraries"
-              [ -d "$lib" ] || return 0
-              for rel in net/fabricmc net/minecraftforge net/neoforged org/quiltmc com/cleanroommc optifine net/minecraft; do
-                [ -d "$lib/$rel" ] || continue
-                find "$lib/$rel" -maxdepth 3 -type d 2>/dev/null | while IFS= read -r ld; do
-                  printf 'L\\t%s\\n' "$ld"
-                done
-              done
-            }
-            emit_mods() {
-              md="$1/mods"
-              [ -d "$md" ] || return 0
-              for m in "$md"/*; do
-                [ -f "$m" ] || continue
-                n=${m##*/}
-                low=$(printf '%s' "$n" | tr 'A-Z' 'a-z')
-                case "$low" in
-                  *.jar|*.zip|*.litemod) printf 'M\\t%s\\n' "$n";;
-                  *.disabled|*.old)
-                    base=${low%.disabled}
-                    [ "$base" = "$low" ] && base=${low%.old}
-                    case "$base" in
-                      *.jar|*.zip|*.litemod) printf 'MD\\t%s\\n' "$n";;
-                    esac
-                    ;;
-                esac
-              done
-            }
-            emit_configs() {
-              cd="$1/config"
-              [ -d "$cd" ] || return 0
-              for c in "$cd"/*; do
-                [ -e "$c" ] || continue
-                n=${c##*/}
-                case "$n" in .*) continue;; esac
-                printf 'C\\t%s\\n' "$n"
-              done
-            }
-            dump_inst() {
-              d="$1"
-              printf 'I\\t%s\\t%s\\tD\\n' "$d" "$d"
-              b=${d##*/}
-              [ -f "$d/$b.json" ] && copy_file "$d/$b.json" V "$b/$b.json"
-              [ -f "$d/$b.jar" ] && printf 'J\\t%s\\n' "$b/$b.jar"
-              for sub in mods config versions libraries; do
-                [ -d "$d/$sub" ] && printf 'X\\t%s\\n' "$sub"
-              done
-              for f in modpack.cfg fclversion.cfg manifest.json modrinth.index.json mmc-pack.json instance.cfg instance.toml version.json options.txt server.properties eula.txt; do
-                [ -f "$d/$f" ] && copy_file "$d/$f" F "$f"
-              done
-              emit_mods "$d"
-              emit_configs "$d"
-              if [ -d "$d/versions" ]; then
-                find "$d/versions" -maxdepth 3 -type f \\( -name '*.json' -o -name '*.jar' \\) 2>/dev/null | while IFS= read -r vf; do
-                  rel=${vf#"$d/versions/"}
-                  case "$vf" in
-                    *.json) copy_file "$vf" V "$rel";;
-                    *) printf 'J\\t%s\\n' "$rel";;
-                  esac
-                done
-              fi
-              for f in "$d"/*.jar; do [ -f "$f" ] && printf 'JAR\\t%s\\n' "${f##*/}"; done
-              for f in "$d"/*.json; do [ -f "$f" ] && printf 'JSON\\t%s\\n' "${f##*/}"; done
-              emit_libs "$d"
-              printf 'E\\n'
-            }
-            dump_fcl_version() {
-              d="$1"; root="$2"; id=${d##*/}
-              printf 'I\\t%s\\t%s\\tV\\n' "$d" "$root"
-              found=0; jf=""; jn=""
-              if [ -f "$d/$id.json" ]; then jf="$d/$id.json"; jn="$id.json"; found=1; else
-                cnt=0; only=""
-                for f in "$d"/*.json; do
-                  [ -f "$f" ] || continue
-                  cnt=$((cnt+1)); only="$f"
-                done
-                if [ "$cnt" -eq 1 ]; then jf="$only"; jn=${only##*/}; found=1; fi
-              fi
-              if [ "$found" -eq 1 ]; then
-                copy_file "$jf" V "$id/$id.json"
-                printf 'JSON\\t%s.json\\n' "$id"
-              fi
-              [ -f "$d/$id.jar" ] && printf 'J\\t%s/%s.jar\\n' "$id" "$id"
-              jid=$(resolve_jar_id "$root/versions" "$id")
-              jex=0
-              [ -f "$root/versions/$jid/$jid.jar" ] && jex=1
-              printf 'JID\\t%s\\t%s\\t%s\\n' "$id" "$jid" "$jex"
-              iso=0
-              if [ -f "$d/modpack.cfg" ] || [ -f "$d/manifest.json" ] || [ -f "$d/modrinth.index.json" ] || [ -f "$d/mmc-pack.json" ]; then iso=1; fi
-              if [ -f "$d/fclversion.cfg" ] && grep -q '"isolateGameDir"[[:space:]]*:[[:space:]]*true' "$d/fclversion.cfg" 2>/dev/null; then iso=1; fi
-              if [ -d "$d/mods" ] || [ -d "$d/config" ] || [ -f "$d/options.txt" ]; then iso=1; fi
-              run="$d"; [ "$iso" -eq 0 ] && run="$root"
-              printf 'RUN\\t%s\\n' "$run"
-              for sub in mods config logs crash-reports; do
-                [ -d "$run/$sub" ] && printf 'X\\t%s\\n' "$sub"
-              done
-              [ -d "$root/libraries" ] && printf 'X\\tlibraries\\n'
-              for f in modpack.cfg fclversion.cfg manifest.json modrinth.index.json mmc-pack.json options.txt server.properties eula.txt version.json; do
-                [ -f "$d/$f" ] && copy_file "$d/$f" F "$f"
-              done
-              if [ "$run" != "$d" ]; then
-                for f in options.txt server.properties eula.txt; do
-                  [ -f "$run/$f" ] && copy_file "$run/$f" F "$f"
-                done
-              fi
-              emit_mods "$run"
-              emit_configs "$run"
-              emit_libs "$root"
-              printf 'E\\n'
-            }
-            scan_root() {
-              root=${1%/}
-              if [ -d "$root" ]; then printf 'R\\t%s\\t1\\n' "$root"; else printf 'R\\t%s\\t0\\n' "$root"; return 0; fi
-              fcl_found=0
-              if [ -d "$root/versions" ]; then
-                for d in "$root/versions"/*; do
-                  [ -d "$d" ] || continue
-                  id=${d##*/}
-                  case "$id" in .*) continue;; esac
-                  cnt=0
-                  for jf in "$d"/*.json; do [ -f "$jf" ] && cnt=$((cnt+1)); done
-                  if [ -f "$d/$id.json" ] || [ "$cnt" -eq 1 ]; then
-                    fcl_found=1
-                    dump_fcl_version "$d" "$root"
-                  elif is_inst "$d"; then
-                    fcl_found=1
-                    dump_inst "$d"
-                  fi
-                done
-              fi
-              if [ "$fcl_found" -eq 1 ]; then return 0; fi
-              is_inst "$root" && dump_inst "$root"
-              if [ -d "$root/instances" ]; then
-                for d in "$root/instances"/*; do
-                  [ -d "$d" ] || continue
-                  b=${d##*/}
-                  case "$b" in .*) continue;; esac
-                  if is_inst "$d" || [ -f "$d/$b.json" ] || has_ver_file "$d"; then dump_inst "$d"; fi
-                  for f in "$d"/*orge*.jar; do [ -e "$f" ] && { dump_inst "$d"; break; }; done
-                done
-              fi
-              for d in "$root"/*; do
-                [ -d "$d" ] || continue
-                b=${d##*/}
-                case "$b" in
-                  .*|libraries|assets|cache|logs|crash-reports|saves|screenshots|resourcepacks|shaderpacks|backups|native|jars|versions|instances|config|mods|resources|tmp|temp|download|skin|fcl|zl) continue;;
-                esac
-                if is_inst "$d"; then dump_inst "$d"; fi
-                for s in "$d"/*; do
-                  [ -d "$s" ] || continue
-                  sb=${s##*/}
-                  case "$sb" in .*) continue;; esac
-                  if is_inst "$s"; then dump_inst "$s"; fi
-                done
-              done
-            }
-            """;
-
-    /** 扫描单个启动器目录下的候选整合包实例目录 */
-    public static List<String> findInstanceDirs(String root) {
-        List<String> out = new ArrayList<>();
-        if (!isDir(root)) return out;
-        List<String> top = safeList(root);
-        addIfInstance(out, root, top);
-
-        // versions/* 与 instances/* 是 FCL / ZL / PCL 常见的版本隔离目录
-        for (String container : new String[]{"versions", "instances"}) {
-            List<String> subs = safeList(root + "/" + container);
-            if (subs == null) continue;
-            for (String name : subs) {
-                if (name.startsWith(".")) continue;
-                String d = root + "/" + container + "/" + name;
-                List<String> entries = safeList(d);
-                if (entries == null) continue;
-                if (looksLikeInstance(entries) || hasVersionJson(name, entries)) out.add(d);
-            }
-        }
-
-        // 一层子目录中的整合包（例如 .minecraft/某个整合包/ 或 .minecraft/实例/子目录/）
-        if (top != null) for (String name : top) {
-            if (name.startsWith(".") || IGNORED.contains(name.toLowerCase(Locale.ROOT))) continue;
-            String d = root + "/" + name;
-            List<String> entries = safeList(d);
-            if (entries == null) continue;
-            if (looksLikeInstance(entries)) out.add(d);
-            for (String sub : entries) {
-                if (sub.startsWith(".")) continue;
-                String sd = d + "/" + sub;
-                List<String> subEntries = safeList(sd);
-                if (subEntries != null && looksLikeInstance(subEntries)) out.add(sd);
-            }
-        }
-        return dedup(out);
-    }
-
-    private static List<String> dedup(List<String> in) {
-        java.util.LinkedHashSet<String> s = new java.util.LinkedHashSet<>(in);
-        return new ArrayList<>(s);
-    }
-
-    private static List<String> safeList(String path) {
-        try { return listDir(path); } catch (IOException e) { return null; }
-    }
-
-    private static void addIfInstance(List<String> out, String dir, List<String> entries) {
-        if (entries != null && looksLikeInstance(entries)) out.add(dir);
-    }
-
-    private static final Set<String> IGNORED = new java.util.HashSet<>(java.util.Arrays.asList(
-            "libraries", "assets", "cache", "logs", "crash-reports", "saves", "screenshots",
-            "resourcepacks", "shaderpacks", "backups", "native", "jars", "versions", "instances",
-            "config", "mods", "resources", "tmp", "temp", "download", "skin", "fcl", "zl"));
-
-    private static final Set<String> MARKERS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "mods", "config", "options.txt", "server.properties",
-            "manifest.json", "modrinth.index.json", "mmc-pack.json", "instance.cfg", "instance.toml"));
-
-    private static boolean looksLikeInstance(List<String> entries) {
-        for (String e : entries) if (MARKERS.contains(e.toLowerCase(Locale.ROOT))) return true;
-        return false;
-    }
-
-    private static boolean hasVersionJson(String dirName, List<String> entries) {
-        for (String e : entries) {
-            if (e.equalsIgnoreCase(dirName + ".json")) return true;
-            if (e.toLowerCase(Locale.ROOT).contains("forge-") && e.endsWith(".jar")) return true;
-        }
-        return false;
-    }
-
-    public static boolean looksLikeInstance(String dir) {
-        List<String> entries = safeList(dir);
-        return entries != null && looksLikeInstance(entries);
-    }
-
-    private static final Set<String> METADATA_FILES = new java.util.HashSet<>(java.util.Arrays.asList(
-            "modpack.cfg", "fclversion.cfg", "manifest.json", "modrinth.index.json", "mmc-pack.json",
-            "instance.cfg", "instance.toml", "version.json", "options.txt", "server.properties",
-            "eula.txt"));
-
-    /** 只镜像识别所需的元数据与文件名到本地，避免扫描时复制整个整合包 */
-    public static void mirrorMetadata(String remote, File local) {
-        if (!local.exists() && !local.mkdirs()) return;
-        List<String> entries = safeList(remote);
-        if (entries == null) return;
-        for (String e : entries) {
-            if (!METADATA_FILES.contains(e.toLowerCase(Locale.ROOT))) continue;
-            try {
-                String txt = readText(remote + "/" + e, 4 * 1024 * 1024);
-                java.nio.file.Files.write(new File(local, e).toPath(), txt.getBytes(StandardCharsets.UTF_8));
-            } catch (Exception ignored) {
-            }
-        }
-        List<String> mods = safeList(remote + "/mods");
-        if (mods != null) {
-            File lm = new File(local, "mods");
-            lm.mkdirs();
-            for (String m : mods) {
-                String low = m.toLowerCase(Locale.ROOT);
-                if (low.endsWith(".jar") || low.endsWith(".zip")) touch(new File(lm, m));
-            }
-        }
-        List<String> cfg = safeList(remote + "/config");
-        if (cfg != null) {
-            File lc = new File(local, "config");
-            lc.mkdirs();
-            for (String c : cfg) if (!c.startsWith(".")) touch(new File(lc, c));
-        }
-        List<String> vers = safeList(remote + "/versions");
-        if (vers != null) {
-            File lv = new File(local, "versions");
-            lv.mkdirs();
-            for (String v : vers) {
-                if (v.endsWith(".json")) {
-                    mirrorText(remote + "/versions/" + v, new File(lv, v), 1024 * 1024);
-                } else {
-                    String d = remote + "/versions/" + v;
-                    List<String> sub = safeList(d);
-                    if (sub == null) continue;
-                    File lvd = new File(lv, v);
-                    lvd.mkdirs();
-                    for (String s : sub) {
-                        if (s.endsWith(".json")) mirrorText(d + "/" + s, new File(lvd, s), 1024 * 1024);
-                        else if (s.endsWith(".jar")) touch(new File(lvd, s));
-                    }
-                }
-            }
-        }
-        mirrorDirSkeleton(remote + "/libraries", new File(local, "libraries"), 0);
-    }
-
-    private static void mirrorText(String remote, File local, int max) {
-        try {
-            java.nio.file.Files.write(local.toPath(), readText(remote, max).getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void touch(File f) {
-        try {
-            File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            if (!f.exists()) f.createNewFile();
-        } catch (IOException ignored) {
-        }
-    }
-
-    private static void mirrorDirSkeleton(String remote, File local, int depth) {
-        if (depth > 3) return;
-        List<String> entries = safeList(remote);
-        if (entries == null) return;
-        if (!local.exists()) local.mkdirs();
-        for (String e : entries) {
-            if (e.startsWith(".")) continue;
-            File child = new File(local, e);
-            if (e.endsWith(".jar") || e.endsWith(".json")) {
-                touch(child);
+            if (!isReady()) return scanError("尚未获取 Root 或 Shizuku 权限");
+            if (mode == MODE_ROOT) {
+                p = new ProcessBuilder("su", "-c", "sh -s").start();
+            } else if (mode == MODE_SHIZUKU && shizukuGranted()) {
+                p = openShizukuProcess(new String[]{"/system/bin/sh", "-s"});
             } else {
-                child.mkdirs();
-                mirrorDirSkeleton(remote + "/" + e, child, depth + 1);
+                return scanError("尚未获取 Root 或 Shizuku 权限");
             }
+        } catch (Throwable t) {
+            return scanError("启动提权进程失败: " + t);
         }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        InputStream in;
+        InputStream errIn;
+        OutputStream os;
+        try {
+            in = p.getInputStream();
+            errIn = p.getErrorStream();
+            os = p.getOutputStream();
+        } catch (Throwable t) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+            return scanError("获取提权进程通道失败: " + t);
+        }
+        Thread t1 = drainAsync(in, out, limit);
+        Thread t2 = drainAsync(errIn, err, 1024 * 1024);
+        try {
+            os.write(script.getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            os.close();
+        } catch (Throwable ignored) {
+            // 写入失败时继续等待进程退出，稍后用 stderr 给出原因
+        }
+
+        boolean[] cancelled = new boolean[1];
+        ProcWait w = waitProcess(p, Math.max(1000L, timeoutMs), taskId, cancelled);
+        if (cancelled[0]) {
+            // 暂停扫描：终止提权枚举进程，由 Rust 保留已完成根目录的断点并返回
+            try { p.destroy(); } catch (Throwable ignored) {}
+            try { t1.join(1200); } catch (InterruptedException ignored) {}
+            try { t2.join(300); } catch (InterruptedException ignored) {}
+            return "#CANCELLED".getBytes(StandardCharsets.UTF_8);
+        }
+        if (!w.done) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+        }
+        try { t1.join(3000); } catch (InterruptedException ignored) {}
+        try { t2.join(1000); } catch (InterruptedException ignored) {}
+        if (out.size() >= limit) return scanError("扫描输出超过安全上限");
+        if (out.size() == 0) {
+            String e = new String(err.toByteArray(), StandardCharsets.UTF_8).trim();
+            if (!e.isEmpty()) return scanError(e);
+            if (w.error != null) return scanError("进程等待异常: " + w.error);
+            if (!w.done) return scanError("提权扫描命令执行超时");
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] scanError(String message) {
+        String clean = (message == null || message.isEmpty()) ? "未知错误" : message;
+        clean = clean.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+        if (clean.length() > 300) clean = clean.substring(0, 300);
+        return ("#ERROR\t" + clean + "\n").getBytes(StandardCharsets.UTF_8);
     }
 }

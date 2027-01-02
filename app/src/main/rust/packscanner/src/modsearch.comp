@@ -1,0 +1,139 @@
+#version 450
+// GPU 加速模组文件名检索：并行完成 ASCII 小写化与模组后缀/特征分类。
+// 输入：offsets[0..count] 为每个文件名的字节区间（文本以小端 u32 打包）。
+// 输出：每个条目 64 个 u32：
+//   word0 = flags, word1 = 原名长度，word2..61 = 小写后的文件名（最多 240 字节）
+// flags: bit0=.disabled  bit1=.old  bit2=模组文件(.jar/.zip/.litemod)
+//        bit3=base 含 optifine  bit4=全名含 cleanroom+relauncher
+//        bit5=全名含 cleanroomrelauncher  bit6=超长溢出（交由 CPU 回退）
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Offsets { uint offsets[]; };
+layout(std430, binding = 1) readonly buffer Text { uint textWords[]; };
+layout(std430, binding = 2) writeonly buffer Out { uint outWords[]; };
+
+layout(push_constant) uniform PC {
+    uint count;
+    uint textWordCount;
+} pc;
+
+uint raw_byte(uint i) {
+    if (i >= pc.textWordCount * 4u) return 0u;
+    return (textWords[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu;
+}
+
+uint lb(uint i) {
+    uint c = raw_byte(i);
+    if (c >= 65u && c <= 90u) return c + 32u;
+    return c;
+}
+
+bool at4(uint pos, uint a, uint b, uint c, uint d) {
+    return lb(pos) == a && lb(pos + 1u) == b && lb(pos + 2u) == c && lb(pos + 3u) == d;
+}
+
+bool ends_disabled(uint s, uint e) {
+    if (e - s < 9u) return false;
+    return lb(e - 9u) == 46u && lb(e - 8u) == 100u && lb(e - 7u) == 105u &&
+           lb(e - 6u) == 115u && lb(e - 5u) == 97u && at4(e - 4u, 98u, 108u, 101u, 100u);
+}
+
+bool ends_old(uint s, uint e) {
+    if (e - s < 4u) return false;
+    return at4(e - 4u, 46u, 111u, 108u, 100u);
+}
+
+bool ends_jar(uint s, uint e) {
+    return e - s >= 4u && at4(e - 4u, 46u, 106u, 97u, 114u);
+}
+
+bool ends_zip(uint s, uint e) {
+    return e - s >= 4u && at4(e - 4u, 46u, 122u, 105u, 112u);
+}
+
+bool ends_litemod(uint s, uint e) {
+    return e - s >= 8u && at4(e - 8u, 46u, 108u, 105u, 116u) &&
+           at4(e - 4u, 101u, 109u, 111u, 100u);
+}
+
+bool has_optifine(uint s, uint e) {
+    for (uint i = s; i + 8u <= e; i++) {
+        if (at4(i, 111u, 112u, 116u, 105u) && at4(i + 4u, 102u, 105u, 110u, 101u)) return true;
+    }
+    return false;
+}
+
+bool cleanroom_at(uint i) {
+    return at4(i, 99u, 108u, 101u, 97u) && at4(i + 4u, 110u, 114u, 111u, 111u) && lb(i + 8u) == 109u;
+}
+
+bool relauncher_at(uint i) {
+    return at4(i, 114u, 101u, 108u, 97u) && at4(i + 4u, 117u, 110u, 99u, 104u) &&
+           lb(i + 8u) == 101u && lb(i + 9u) == 114u;
+}
+
+bool has_cleanroom(uint s, uint e) {
+    for (uint i = s; i + 9u <= e; i++) {
+        if (cleanroom_at(i)) return true;
+    }
+    return false;
+}
+
+bool has_relauncher(uint s, uint e) {
+    for (uint i = s; i + 10u <= e; i++) {
+        if (relauncher_at(i)) return true;
+    }
+    return false;
+}
+
+bool has_cleanroom_relauncher(uint s, uint e) {
+    for (uint i = s; i + 19u <= e; i++) {
+        if (cleanroom_at(i) && relauncher_at(i + 9u)) return true;
+    }
+    return false;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    uint start = offsets[id];
+    uint end = offsets[id + 1u];
+    uint len = end > start ? end - start : 0u;
+
+    uint flags = 0u;
+    uint base_end = end;
+    if (ends_disabled(start, end)) {
+        flags |= 1u;
+        base_end = end - 9u;
+    } else if (ends_old(start, end)) {
+        flags |= 2u;
+        base_end = end - 4u;
+    }
+
+    bool mod_file = base_end >= start + 4u &&
+        (ends_jar(start, base_end) || ends_zip(start, base_end) || ends_litemod(start, base_end));
+    if (mod_file) {
+        flags |= 4u;
+        if (has_optifine(start, base_end)) flags |= 8u;
+    }
+    if (has_cleanroom(start, end) && has_relauncher(start, end)) flags |= 16u;
+    if (has_cleanroom_relauncher(start, end)) flags |= 32u;
+
+    bool overflow = len > 240u;
+    if (overflow) flags |= 64u;
+
+    uint base = id * 64u;
+    outWords[base + 0u] = flags;
+    outWords[base + 1u] = len;
+
+    uint lim = overflow ? 240u : len;
+    for (uint w = 0u; w < 60u; w++) {
+        uint i0 = w * 4u;
+        uint v = 0u;
+        if (i0 < lim) v |= lb(start + i0);
+        if (i0 + 1u < lim) v |= lb(start + i0 + 1u) << 8u;
+        if (i0 + 2u < lim) v |= lb(start + i0 + 2u) << 16u;
+        if (i0 + 3u < lim) v |= lb(start + i0 + 3u) << 24u;
+        outWords[base + 2u + w] = v;
+    }
+}

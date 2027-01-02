@@ -465,7 +465,7 @@ public class OnboardingActivity extends Activity {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "1.1-beta";
+            return "1.7-beta";
         }
     }
 

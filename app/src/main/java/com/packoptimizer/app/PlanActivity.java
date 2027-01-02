@@ -30,7 +30,7 @@ public class PlanActivity extends Activity {
     private static final int REQ_IMPORT = 2001;
     private Plan plan;
 
-    private EditText planNameEdit, jsonEdit;
+    private EditText planNameEdit, jsonEdit, cfApiKeyEdit;
     private TextView planStatsText, planDescText, ruleListText;
 
     @Override
@@ -39,6 +39,8 @@ public class PlanActivity extends Activity {
         setContentView(R.layout.activity_plan);
         planNameEdit = findViewById(R.id.planNameEdit);
         jsonEdit = findViewById(R.id.jsonEdit);
+        cfApiKeyEdit = findViewById(R.id.cfApiKeyEdit);
+        cfApiKeyEdit.setText(CursePackStore.readApiKey(this));
         planStatsText = findViewById(R.id.planStatsText);
         planDescText = findViewById(R.id.planDescText);
         ruleListText = findViewById(R.id.ruleListText);
@@ -60,6 +62,8 @@ public class PlanActivity extends Activity {
         findViewById(R.id.resetPlanBtn).setOnClickListener(v -> {
             plan = Plan.emptyPlan();
             PlanPackage.clear(this);
+            CursePackStore.clear(this);
+            DisabledMods.clearSaved(this);
             refresh();
             Toast.makeText(this, "已清空当前方案与方案压缩包（尚未保存）", Toast.LENGTH_SHORT).show();
         });
@@ -73,13 +77,13 @@ public class PlanActivity extends Activity {
         planNameEdit.setText(plan.name);
         jsonEdit.setText(plan.toJsonString());
         planStatsText.setText("模组规则 " + plan.mods.size() + " 条 · 配置文件 " + plan.configs.size()
-                + " 条 · 冲突规则 " + plan.conflicts.size() + " 条");
+                + " 条 · 冲突规则 " + plan.conflicts.size() + " 条"
+                + (plan.settings.cursePack ? " · CurseForge 整合包" : ""));
         planDescText.setText(plan.description);
         StringBuilder sb = new StringBuilder("【模组规则】\n");
         for (int i = 0; i < plan.mods.size(); i++) {
             Plan.ModRule r = plan.mods.get(i);
             sb.append(i + 1).append(". ").append(r.name).append(" | ")
-                    .append(Plan.sideLabel(r.side)).append(" | ")
                     .append(Plan.moduleLabel(r.module)).append(r.enabled ? "" : " [已禁用]")
                     .append("\n");
         }
@@ -112,8 +116,11 @@ public class PlanActivity extends Activity {
         applyJsonToPlan();
         plan.name = planNameEdit.getText().toString().trim();
         if (plan.name.isEmpty()) plan.name = "自定义方案";
-        if (plan.mods.isEmpty() && plan.configs.isEmpty() && plan.conflicts.isEmpty()) {
+        CursePackStore.saveApiKey(this, cfApiKeyEdit.getText().toString().trim());
+        if (plan.mods.isEmpty() && plan.configs.isEmpty() && plan.conflicts.isEmpty()
+                && !plan.settings.cursePack) {
             PlanPackage.clear(this);
+            DisabledMods.clearSaved(this);
         }
         Plan.save(this, plan);
         setResult(RESULT_OK);
@@ -129,19 +136,43 @@ public class PlanActivity extends Activity {
         }
     }
 
-    /** 导入带授权密钥的优化方案 zip（key.txt + Version.txt + modpack.cfg），并保留原始 zip 供优化时解压释放 */
+    /** 导入带授权密钥的优化方案 zip：校验 key.txt / Version.txt 后提取同级 CurseForge 整合包 zip 到私有目录 */
     private void importPlanFromUri(Uri uri) {
         final File tmp = new File(getCacheDir(), "plan_import_tmp.zip");
+        final File cfTmp = new File(getCacheDir(), "cf_pack_tmp.zip");
         final String appVersion = currentAppVersion();
         Toast.makeText(this, "正在校验并导入方案...", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String err = null;
             boolean needUpdate = false;
             Plan imported = null;
+            String innerZip = null;
+            boolean hasDisabledJson = false;
+            int disabledJsonCount = 0;
             try {
                 copyUriToFile(uri, tmp);
-                imported = PlanImporter.importFromFile(tmp, appVersion);
-                PlanPackage.saveFromFile(this, tmp);
+                PlanImporter.PackageResult result = PlanImporter.importPackage(tmp, appVersion, cfTmp);
+                imported = result.plan;
+                innerZip = result.innerZipName;
+                byte[] outerDisabled = DisabledMods.readFromZip(tmp);
+                if (innerZip != null) {
+                    // 新流程：把同级 zip 复制到应用私有目录，并在开始优化时走 CurseForge 安装流程
+                    CursePackStore.clear(this);
+                    CursePackStore.saveZipFromFile(this, cfTmp);
+                    PlanPackage.clear(this);
+                    DisabledMods.clearSaved(this);
+                    if (outerDisabled != null) {
+                        DisabledMods.saveSaved(this, outerDisabled);
+                        disabledJsonCount = DisabledMods.parseNames(outerDisabled).size();
+                        hasDisabledJson = true;
+                    }
+                } else {
+                    // 兼容旧清单型方案：保留外层方案 zip，清理 CurseForge 缓存
+                    PlanPackage.clear(this);
+                    PlanPackage.saveFromFile(this, tmp);
+                    CursePackStore.clear(this);
+                    DisabledMods.clearSaved(this);
+                }
             } catch (PlanImporter.VersionTooLowException e) {
                 needUpdate = true;
             } catch (Exception e) {
@@ -149,10 +180,14 @@ public class PlanActivity extends Activity {
                         ? PlanImporter.ERR_INVALID_ZIP : e.getMessage();
             } finally {
                 if (tmp.exists()) tmp.delete();
+                if (cfTmp.exists()) cfTmp.delete();
             }
             final Plan result = imported;
             final String error = err;
             final boolean update = needUpdate;
+            final String inner = innerZip;
+            final boolean djPresent = hasDisabledJson;
+            final int djCount = disabledJsonCount;
             runOnUiThread(() -> {
                 if (update) {
                     MiuixDialog.show(this, "提示", "请更新APP至最新版本", "下载链接",
@@ -165,10 +200,26 @@ public class PlanActivity extends Activity {
                 }
                 plan = result;
                 refresh();
+                CursePackStore.saveApiKey(this, cfApiKeyEdit.getText().toString().trim());
                 Plan.save(this, plan);
                 setResult(RESULT_OK);
-                Toast.makeText(this, "已导入方案: " + plan.name + "（模组 " + plan.mods.size()
-                        + " 项 / 配置 " + plan.configs.size() + " 项）", Toast.LENGTH_LONG).show();
+                String msg = "已导入方案: " + plan.name + "（模组 " + plan.mods.size()
+                        + " 项 / 配置 " + plan.configs.size() + " 项）";
+                if (inner != null) {
+                    msg += "\nCurseForge 整合包 " + inner + " 已复制到应用私有目录";
+                    if (CursePackStore.readApiKey(this).isEmpty()) {
+                        msg += "\n未填写 CurseForge API Key，开始优化时将自动使用 MCIM 免 Key 镜像";
+                    }
+                } else if (djPresent) {
+                    msg += "\n检测到 disabled.json：包含 " + djCount + " 个待禁用模组，开始优化时自动执行";
+                } else if (PlanPackage.exists(this)) {
+                    byte[] dj = DisabledMods.readFromZip(PlanPackage.file(this));
+                    if (dj != null) {
+                        int cnt = DisabledMods.parseNames(dj).size();
+                        msg += "\n检测到 disabled.json：包含 " + cnt + " 个待禁用模组，开始优化时自动执行";
+                    }
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             });
         }, "plan-import").start();
     }
@@ -264,20 +315,19 @@ public class PlanActivity extends Activity {
 
     private void addModRule() {
         showForm("添加优化模组规则",
-                new String[]{"模组名称", "模块(boot/fps/tick/gen/net/res/inv/feature)", "端类型(client/server/both)",
+                new String[]{"模组名称", "模块(boot/fps/tick/gen/net/res/inv/feature)",
                         "检测关键词(逗号分隔)", "支持版本(逗号分隔,空=不限)", "加载器(逗号分隔,空=不限)", "备注"},
-                new String[]{"", "fps", "both", "", "1.20.1,1.21.1", "forge,neoforge,fabric", ""},
+                new String[]{"", "fps", "", "1.20.1,1.21.1", "forge,neoforge,fabric", ""},
                 v -> {
                     if (v[0].isEmpty()) { Toast.makeText(this, "请填写模组名称", Toast.LENGTH_SHORT).show(); return; }
                     Plan.ModRule r = new Plan.ModRule();
                     r.name = v[0];
                     r.module = v[1].isEmpty() ? Plan.MOD_BOOT : v[1];
-                    r.side = v[2].isEmpty() ? "both" : v[2];
-                    r.detectKeywords = split(v[3].isEmpty() ? v[0].toLowerCase(Locale.ROOT) : v[3]);
+                    r.detectKeywords = split(v[2].isEmpty() ? v[0].toLowerCase(Locale.ROOT) : v[2]);
                     r.relatedIds = new ArrayList<>(r.detectKeywords);
-                    r.versions = split(v[4]);
-                    r.loaders = split(v[5]);
-                    r.note = v[6];
+                    r.versions = split(v[3]);
+                    r.loaders = split(v[4]);
+                    r.note = v[5];
                     plan.mods.add(r);
                     planNameEdit.setText(plan.name);
                     refresh();
@@ -287,17 +337,16 @@ public class PlanActivity extends Activity {
     private void addConfigRule() {
         showForm("添加配置文件规则",
                 new String[]{"目标路径(如 config/xxx.toml)", "文件内容", "策略(create_only/overwrite/append_if_missing)",
-                        "端类型(client/server/both)", "模块(可选)", "备注"},
-                new String[]{"", "", "create_only", "both", "", ""},
+                        "模块(可选)", "备注"},
+                new String[]{"", "", "create_only", "", ""},
                 v -> {
                     if (v[0].isEmpty()) { Toast.makeText(this, "请填写目标路径", Toast.LENGTH_SHORT).show(); return; }
                     Plan.ConfigRule r = new Plan.ConfigRule();
                     r.path = v[0];
                     r.content = v[1];
                     r.strategy = v[2].isEmpty() ? "create_only" : v[2];
-                    r.side = v[3].isEmpty() ? "both" : v[3];
-                    r.module = v[4];
-                    r.note = v[5];
+                    r.module = v[3];
+                    r.note = v[4];
                     plan.configs.add(r);
                     refresh();
                 });

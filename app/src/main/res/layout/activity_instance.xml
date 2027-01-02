@@ -64,11 +64,12 @@
                 android:textSize="13sp" />
 
             <TextView
+                android:id="@+id/permHintText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:lineSpacingExtra="2dp"
-                android:text="优先检测 Root 权限；无 Root 时必须先授权 Shizuku 才能访问启动器私有目录"
+                android:text="优先检测 Root 权限；无 Root 时必须先授权 Shizuku 才能访问启动器私有目录与共有目录"
                 android:textColor="@color/text_sub"
                 android:textSize="12sp" />
 
@@ -172,6 +173,20 @@
                     android:text="ZL 私有目录"
                     android:textColor="@color/text_main"
                     android:textSize="15sp" />
+
+                <CheckBox
+                    android:id="@+id/dirZlShared"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:button="@drawable/cb_miuix"
+                    android:checked="true"
+                    android:drawablePadding="10dp"
+                    android:lineSpacingExtra="2dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="ZL 共有目录"
+                    android:textColor="@color/text_main"
+                    android:textSize="15sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -212,17 +227,125 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
-            <Button
-                android:id="@+id/scanInstancesBtn"
-                style="@style/MiButton"
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="50dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:background="@drawable/bg_btn_primary"
-                android:text="扫描整合包实例"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/scanInstancesBtn"
+                    style="@style/MiButton"
+                    android:layout_width="0dp"
+                    android:layout_height="50dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_primary"
+                    android:text="扫描整合包实例"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/silentScanBtn"
+                    style="@style/MiButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="50dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:text="后台静默扫描"
+                    android:textColor="@color/btn_secondary_text"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <!-- 扫描进度 -->
+            <LinearLayout
+                android:id="@+id/scanProgressWrap"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/scanProgressText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="准备扫描…"
+                    android:textColor="@color/text_main"
+                    android:textSize="13sp" />
+
+                <ProgressBar
+                    android:id="@+id/scanProgressBar"
+                    style="@android:style/Widget.ProgressBar.Horizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:indeterminate="true"
+                    android:max="100"
+                    android:maxHeight="6dp"
+                    android:minHeight="6dp"
+                    android:progress="0"
+                    android:progressBackgroundTint="@color/text_sub"
+                    android:progressTint="@color/brand" />
+            </LinearLayout>
+
+            <CheckBox
+                android:id="@+id/autoSilentCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:button="@drawable/cb_miuix"
+                android:checked="true"
+                android:drawablePadding="8dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="4dp"
+                android:text="进入应用时自动后台扫描（进入本页暂停，关闭本页后继续）"
+                android:textColor="@color/text_main"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/gpuAccelCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:button="@drawable/cb_miuix"
+                android:checked="true"
+                android:drawablePadding="8dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="GPU 加速搜索（Vulkan 计算着色器，无 GPU 自动回退 CPU）"
+                android:textColor="@color/text_main"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/threadLabelText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="扫描线程数：最大线程"
+                android:textColor="@color/text_main"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/threadSeek"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:max="1"
+                android:progress="1"
+                android:progressTint="@color/brand"
+                android:thumbTint="@color/brand" />
+
+            <TextView
+                android:id="@+id/threadHintText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="默认已选择设备最大线程数，向左滑动可减少线程以降低占用"
+                android:textColor="@color/text_sub"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
@@ -271,6 +394,16 @@
                     android:textColor="@color/btn_secondary_text"
                     android:textSize="12sp" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/scanCacheText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:layout_marginTop="4dp"
+                android:text="Rust 多线程扫描核心 · 暂无扫描缓存"
+                android:textColor="@color/text_sub"
+                android:textSize="11sp" />
 
             <HorizontalScrollView
                 android:layout_width="match_parent"

@@ -127,6 +127,65 @@
             android:layout_marginStart="4dp"
             android:layout_marginTop="22dp"
             android:layout_marginBottom="8dp"
+            android:text="CurseForge 整合包下载" />
+
+        <!-- CurseForge API Key -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="CurseForge API Key"
+                android:textColor="@color/text_main"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:lineSpacingExtra="2dp"
+                android:text="导入含 CurseForge 整合包 zip 的方案后，点击「开始优化」将通过 CurseForge API 解析并下载 manifest 中的模组 / 资源包 / 光影，仅下载附加文件，不下载游戏本体。已配置有效 Key 时优先调用官方 API；留空或 Key 失效会自动降级到 MCIM 免 Key 镜像。"
+                android:textColor="@color/text_sub"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/cfApiKeyEdit"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input"
+                android:gravity="center_vertical"
+                android:hint="填写 CurseForge API Key（可选，与设置页共用）"
+                android:inputType="textNoSuggestions"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
+                android:singleLine="true"
+                android:textColor="@color/text_main"
+                android:textColorHint="@color/text_sub"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="可在 CurseForge for Studios 控制台申请 API Key；保存方案时一并保存。未填写或 Key 失效时自动使用 MCIM 免 Key 镜像。"
+                android:textColor="@color/text_sub"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/MiuixSection"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginTop="22dp"
+            android:layout_marginBottom="8dp"
             android:text="快捷编辑规则" />
 
         <!-- 快捷编辑 -->

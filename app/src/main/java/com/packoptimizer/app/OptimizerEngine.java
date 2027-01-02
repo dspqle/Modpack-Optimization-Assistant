@@ -182,7 +182,7 @@ public final class OptimizerEngine {
             } else if (group.contains("optifine") && !artifact.contains("launchwrapper")) {
                 r.hasOptiFine = true;
             } else if (group.equals("net.minecraft")
-                    && (artifact.equals("client") || artifact.equals("minecraft") || artifact.equals("server"))
+                    && (artifact.equals("client") || artifact.equals("minecraft"))
                     && !ver.isEmpty()) {
                 String mc = firstMatch(ver, MC_VER);
                 if (!mc.isEmpty()) r.setMc(mc, conf);
@@ -411,7 +411,7 @@ public final class OptimizerEngine {
         }
     }
 
-    /** 识别整合包名称、MC 版本、加载器、端类型与现有文件 */
+    /** 识别整合包名称、MC 版本、加载器与现有文件（仅客户端） */
     public static DetectionResult detect(File workDir) {
         DetectionResult r = new DetectionResult();
         r.setName(workDir.getName(), 1);
@@ -537,30 +537,18 @@ public final class OptimizerEngine {
         }
         if (r.packName.isEmpty()) r.packName = workDir.getName();
 
-        boolean hasVersionJson = versions.isDirectory();
-        if (new File(workDir, "server.properties").exists()
-                || new File(workDir, "eula.txt").exists()
-                || (!hasVersionJson && libs.isDirectory() && !new File(workDir, "options.txt").exists())) {
-            r.side = "服务端";
-        } else if (r.modCount > 0 || config.isDirectory() || new File(workDir, "options.txt").exists()) {
-            r.side = "客户端";
-        }
         return r;
     }
 
-    public static List<Plan.ConfigRule> applicableConfigs(Plan plan, int side, Set<String> modules) {
+    /** 仅针对客户端：返回已启用且模块命中的配置规则 */
+    public static List<Plan.ConfigRule> applicableConfigs(Plan plan, Set<String> modules) {
         List<Plan.ConfigRule> out = new ArrayList<>();
         for (Plan.ConfigRule r : plan.configs) {
             if (!r.enabled) continue;
-            if (!r.side.equals("both") && !r.side.equals(sideName(side))) continue;
             if (!r.module.isEmpty() && !modules.contains(r.module)) continue;
             out.add(r);
         }
         return out;
-    }
-
-    private static String sideName(int side) {
-        return side == 1 ? "server" : "client";
     }
 
     private static boolean contains(List<String> arr, String v) {
@@ -569,14 +557,14 @@ public final class OptimizerEngine {
     }
 
     /** 检索文件：识别 + 配置匹配 + 冲突检测 + 诊断 */
-    public static void scan(File workDir, Plan plan, int side, Set<String> modules, Callback cb) {
+    public static void scan(File workDir, Plan plan, Set<String> modules, Callback cb) {
         cb.log(INFO, "=== 开始检索整合包文件（方案: " + plan.name + "）===");
         DetectionResult d = detect(workDir);
         cb.log(INFO, "识别结果: MC " + d.mcVersion + " / " + d.loader
-                + (d.loaderVersion.isEmpty() ? "" : " " + d.loaderVersion) + " / " + d.side);
+                + (d.loaderVersion.isEmpty() ? "" : " " + d.loaderVersion));
         cb.log(INFO, "MOD 文件数: " + d.modCount + "  |  配置文件数: " + d.configCount);
 
-        List<Plan.ConfigRule> configs = applicableConfigs(plan, side, modules);
+        List<Plan.ConfigRule> configs = applicableConfigs(plan, modules);
         int cfgHave = 0;
         for (Plan.ConfigRule r : configs) if (new File(workDir, r.path).exists()) cfgHave++;
         cb.log(INFO, "方案配置文件: " + cfgHave + "/" + configs.size() + " 已存在");
@@ -653,22 +641,19 @@ public final class OptimizerEngine {
             score -= 5;
             advice.add("模组数超过 150：建议为 PojavLauncher/HMCL-PE 分配至少 4~6GB 内存，并添加 JVM 参数 -XX:+UseG1GC");
         }
-        if ("服务端".equals(d.side)) {
-            advice.add("服务端建议 view-distance=8~10、simulation-distance=5~6，并定期预生成区块");
-        }
         score = Math.max(10, Math.min(99, score));
         cb.log(OK, "【整合包诊断】评分: " + score + "/100 · MOD " + d.modCount + " 个 · 配置 " + d.configCount + " 项");
         for (String a : advice) cb.log(INFO, "  · 建议: " + a);
     }
 
     /** 一键优化：严格按 Plan 执行 */
-    public static Result optimize(File workDir, Plan plan, int side, Set<String> modules,
+    public static Result optimize(File workDir, Plan plan, Set<String> modules,
                                   File externalFilesDir, Callback cb) {
         Result res = new Result();
         DetectionResult d = detect(workDir);
         Plan.Settings st = plan.settings;
         cb.log(INFO, "当前方案: " + plan.name + " (v" + plan.version + ")");
-        cb.log(INFO, "识别: MC " + d.mcVersion + " / " + d.loader + " / " + sideName(side));
+        cb.log(INFO, "识别: MC " + d.mcVersion + " / " + d.loader);
         cb.log(INFO, "启用模块: " + String.join("、", moduleNames(modules)));
 
         // 0. 按方案自动处理冲突
@@ -684,7 +669,7 @@ public final class OptimizerEngine {
             File backup = new File(externalFilesDir, "backups/backup_" + stamp + ".zip");
             try {
                 ZipHelper.zipDir(workDir, backup, new HashSet<>(Arrays.asList(
-                        "mods/", "config/", "options.txt", "server.properties")));
+                        "mods/", "config/", "options.txt")));
                 res.backupPath = backup.getAbsolutePath();
                 cb.log(OK, "✓ 已创建备份: " + backup.getName());
             } catch (Exception e) {
@@ -693,7 +678,7 @@ public final class OptimizerEngine {
         }
 
         // 2. 按 ConfigRule 写入配置
-        List<Plan.ConfigRule> configs = applicableConfigs(plan, side, modules);
+        List<Plan.ConfigRule> configs = applicableConfigs(plan, modules);
         int done = 0;
         for (Plan.ConfigRule r : configs) {
             if (r.content == null || r.content.isEmpty()) {
@@ -702,7 +687,7 @@ public final class OptimizerEngine {
             }
             File target = new File(workDir, r.path);
             String content = r.content.replace("${profile}", d.mcVersion + "-" + d.loader)
-                    .replace("${side}", sideName(side));
+                    .replace("${side}", "client");
             String strategy = st.overwriteConfigs ? r.strategy :
                     ("overwrite".equals(r.strategy) ? "create_only" : r.strategy);
             try {
@@ -758,7 +743,7 @@ public final class OptimizerEngine {
     /** 恢复备份 */
     public static Set<String> restore(File workDir, File backupZip, Callback cb) throws IOException {
         Set<String> changed = new HashSet<>();
-        for (String prefix : Arrays.asList("mods", "mods_disabled_by_pack_optimizer", "config", "options.txt", "server.properties")) {
+        for (String prefix : Arrays.asList("mods", "mods_disabled_by_pack_optimizer", "config", "options.txt")) {
             ZipHelper.deleteRecursive(new File(workDir, prefix));
         }
         try (InputStream is = new java.io.FileInputStream(backupZip)) {
@@ -767,7 +752,6 @@ public final class OptimizerEngine {
         collect(new File(workDir, "mods"), "mods/", changed);
         collect(new File(workDir, "config"), "config/", changed);
         if (new File(workDir, "options.txt").exists()) changed.add("options.txt");
-        if (new File(workDir, "server.properties").exists()) changed.add("server.properties");
         cb.log(OK, "✓ 已从备份恢复: " + backupZip.getName() + " (" + changed.size() + " 个文件)");
         return changed;
     }

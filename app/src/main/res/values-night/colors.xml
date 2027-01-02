@@ -32,4 +32,5 @@
     <color name="status_bad_accent">#FF4D57</color>
     <color name="status_ok_bg">#12301F</color>
     <color name="status_ok_accent">#32D583</color>
+    <color name="netdisk_quark">#13A87E</color>
 </resources>

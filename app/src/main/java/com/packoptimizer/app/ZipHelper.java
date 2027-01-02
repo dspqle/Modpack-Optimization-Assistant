@@ -33,7 +33,7 @@ public final class ZipHelper {
     private static final Set<String> COPY_DIRS = new HashSet<>(java.util.Arrays.asList(
             "mods", "config", "versions", "defaultconfigs", "resourcepacks", "shaderpacks"));
     private static final Set<String> COPY_ROOT_FILES = new HashSet<>(java.util.Arrays.asList(
-            "options.txt", "server.properties", "eula.txt", "version.json", "manifest.json", "mods.toml"));
+            "options.txt", "version.json", "manifest.json", "mods.toml"));
     private static final Set<String> SKIP_DIRS = new HashSet<>(java.util.Arrays.asList(
             "saves", "world", "logs", "crash-reports", ".git", "backups", "cache"));
 
@@ -137,6 +137,30 @@ public final class ZipHelper {
         }
     }
 
+    /** 删除 SAF 目录中的指定文件（用于 disabled.json 重命名后移除旧的 .jar） */
+    public static void deleteFromTree(Context ctx, Uri treeUri, Set<String> relPaths) throws IOException {
+        if (relPaths == null || relPaths.isEmpty()) return;
+        DocumentFile root = DocumentFile.fromTreeUri(ctx, treeUri);
+        if (root == null || !root.isDirectory()) throw new IOException("目录授权已失效，请重新选择整合包文件夹");
+        for (String rel : relPaths) {
+            if (rel == null || rel.isEmpty() || rel.startsWith("/") || rel.contains("..")) continue;
+            String[] parts = rel.split("/");
+            DocumentFile dir = root;
+            boolean ok = true;
+            for (int i = 0; i < parts.length - 1; i++) {
+                DocumentFile next = dir.findFile(parts[i]);
+                if (next == null || !next.isDirectory()) {
+                    ok = false;
+                    break;
+                }
+                dir = next;
+            }
+            if (!ok) continue;
+            DocumentFile existing = dir.findFile(parts[parts.length - 1]);
+            if (existing != null && existing.isFile()) existing.delete();
+        }
+    }
+
     public static void unzip(InputStream is, File dest) throws IOException {
         dest.mkdirs();
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(is))) {
@@ -179,6 +203,8 @@ public final class ZipHelper {
                 // 方案 zip 若为 Curse/整合包导出结构，实际文件位于 overrides/ 下，释放时剥离该层前缀
                 if (rel.startsWith("overrides/")) rel = rel.substring("overrides/".length());
                 if (rel.isEmpty()) continue;
+                // disabled.json 是方案控制文件，由 DisabledMods 解析后执行，不释放到实例目录
+                if (rel.equalsIgnoreCase(DisabledMods.FILE_NAME)) continue;
                 String fullRel = prefix + rel;
                 File out = new File(destDir, fullRel);
                 if (e.isDirectory()) {

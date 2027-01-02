@@ -10,8 +10,8 @@ android {
         applicationId 'com.packoptimizer.app'
         minSdk 24
         targetSdk 34
-        versionCode 12
-        versionName '1.1-beta'
+        versionCode 16
+        versionName '1.7-beta'
     }
 
     buildTypes {

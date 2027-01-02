@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 玻璃浮层内的网盘选择列表：高度由 2 × 52dp 行 + 上下 8dp 内边距组成 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+
+    <LinearLayout
+        android:id="@+id/netdiskBaiduRow"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginLeft="6dp"
+        android:layout_marginRight="6dp"
+        android:background="@drawable/bg_netdisk_item"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp">
+
+        <TextView
+            android:id="@+id/netdiskBaiduBadge"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_netdisk_badge_baidu"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="@string/netdisk_badge_baidu"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/netdiskBaiduLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:text="@string/app_update_netdisk_baidu"
+            android:textSize="15sp" />
+
+        <ImageView
+            android:id="@+id/netdiskBaiduOpen"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_open_external" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/netdiskQuarkRow"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginLeft="6dp"
+        android:layout_marginRight="6dp"
+        android:background="@drawable/bg_netdisk_item"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp">
+
+        <TextView
+            android:id="@+id/netdiskQuarkBadge"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_netdisk_badge_quark"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="@string/netdisk_badge_quark"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/netdiskQuarkLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:text="@string/app_update_netdisk_quark"
+            android:textSize="15sp" />
+
+        <ImageView
+            android:id="@+id/netdiskQuarkOpen"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_open_external" />
+    </LinearLayout>
+</LinearLayout>

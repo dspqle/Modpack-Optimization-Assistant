@@ -15,7 +15,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** 应用内置网页容器：供「AI分享日志」在 App 内打开豆包等网页端 */
+/** 应用内置网页容器：供「AI分享日志」在 App 内打开 WorkBuddy 等网页端 */
 public class WebViewActivity extends Activity {
     public static final String EXTRA_URL = "extra_url";
     public static final String EXTRA_TITLE = "extra_title";
@@ -70,7 +70,7 @@ public class WebViewActivity extends Activity {
                 progressBar.setVisibility(View.GONE);
                 String t = view.getTitle();
                 if (t != null && !t.trim().isEmpty()) {
-                    // 页面标题（如“豆包 - 你的 AI 助手”）只保留名称部分
+                    // 页面标题（如“WorkBuddy - 你的 AI 助手”）只保留名称部分
                     int idx = t.indexOf(" - ");
                     if (idx > 0) t = t.substring(0, idx);
                     titleView.setText(t.trim());

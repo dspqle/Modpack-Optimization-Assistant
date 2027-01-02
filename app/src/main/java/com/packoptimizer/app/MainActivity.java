@@ -18,12 +18,14 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.style.ForegroundColorSpan;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.OvershootInterpolator;
 import android.widget.AdapterView;
 import android.widget.Button;
@@ -31,14 +33,16 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
-import android.widget.Switch;
+import android.widget.CompoundButton;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
 
-import com.qyin.liquidglass.GlassStyle;
-import com.qyin.liquidglass.GlassTabs;
+import com.kyant.backdrop.LiquidGlassStyle;
+import com.kyant.backdrop.LiquidGlassTabs;
+import com.kyant.backdrop.LiquidToggleView;
+import com.kyant.backdrop.MotionConfig;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -71,7 +75,8 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     private static final int REQ_AI_SHARE = 3003;
     private static final int REQ_SHIZUKU = 4001;
     private TextView pathText, logText, currentPlanText;
-    private Switch backupSwitch, overwriteSwitch, autoFixSwitch;
+    private CompoundButton backupSwitch, overwriteSwitch, autoFixSwitch;
+    private EditText cfApiKeyEdit;
     private Button optimizeBtn, scanBtn, restoreBtn;
     private View pageHome, pageTools, pageSettings, pageAbout;
     private View contentRoot;
@@ -83,30 +88,23 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     private View[] navItems;
     private ImageView[] navIcons;
     private TextView[] navTexts;
-    private GlassTabs bottomNav;
-    /** 导航栏玻璃风格默认值：4 = 海盐薄冰 */
-    private static final int DEFAULT_NAV_STYLE = 4;
-    private ValueAnimator navOffsetAnimator;
-    private float navDragStartRawX, navDragStartRawY;
-    private float navTouchSlop;
-    private boolean navDragging;
-    private Bitmap navBackdropBitmap;
-    private Canvas navBackdropCanvas;
-    private int navBackdropLeft, navBackdropTop;
-    private final Paint navBackdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private LiquidGlassTabs bottomNav;
+    private NetdiskExpandPopup netdiskPopup;
+    private NetdiskExpandPopup planNetdiskPopup;
+    /** 导航栏玻璃风格默认值：0 = 默认标准（Miuix 原版液态玻璃参数） */
+    private static final int DEFAULT_NAV_STYLE = 0;
     private final int[] navWindowPos = new int[2];
     private final int[] contentWindowPos = new int[2];
-    private boolean navBackdropDirty = true;
-    private boolean navBackdropCapturePosted = false;
+    private int permCardState = -1;
     private ValueAnimator pageAnimator;
     private Spinner navStyleSpinner;
     private int navStyleIndex = 0;
     private static final String UI_PREFS = "pack_optimizer_ui";
     private boolean privilegeChecked = false;
+    private boolean autoScanAttempted = false;
     private int currentTab = -1;
     private final List<String> launcherPaths = new ArrayList<>();
     private final List<String> launcherNames = new ArrayList<>();
-    private final List<String> launcherSides = new ArrayList<>();
     private final android.os.Handler uiHandler = new android.os.Handler(Looper.getMainLooper());
 
     private final Shizuku.OnRequestPermissionResultListener shizukuListener = (code, result) -> {
@@ -115,11 +113,12 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             if (result == PackageManager.PERMISSION_GRANTED && PrivilegedIO.enableShizuku()) {
                 log(OK, "✓ Shizuku 授权成功");
                 Toast.makeText(this, "已获取 Shizuku 权限", Toast.LENGTH_SHORT).show();
+                finishShizukuReady();
             } else {
                 log(WARN, "✗ Shizuku 授权被拒绝或未安装 Shizuku App");
                 Toast.makeText(this, "Shizuku 授权失败，请确认已安装并启动 Shizuku", Toast.LENGTH_LONG).show();
+                updatePermissionCard();
             }
-            updatePermissionCard();
         });
     };
 
@@ -134,6 +133,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        AppMotionConfig.load(this);
 
         externalFilesDir = getExternalFilesDir(null);
         if (externalFilesDir == null) externalFilesDir = getFilesDir();
@@ -149,6 +149,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         optimizeBtn = findViewById(R.id.optimizeBtn);
         scanBtn = findViewById(R.id.scanBtn);
         restoreBtn = findViewById(R.id.restoreBtn);
+        cfApiKeyEdit = findViewById(R.id.settingsCfApiKeyEdit);
 
         contentRoot = findViewById(R.id.contentRoot);
         pageHome = findViewById(R.id.pageHome);
@@ -170,7 +171,8 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         navStyleSpinner = findViewById(R.id.navStyleSpinner);
         navStyleIndex = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .getInt("nav_style", DEFAULT_NAV_STYLE);
-        if (navStyleIndex < 0 || navStyleIndex >= NavGlassStyles.NAMES.length) {
+        int navStyleCount = getResources().getStringArray(R.array.nav_style_options).length;
+        if (navStyleIndex < 0 || navStyleIndex >= navStyleCount) {
             navStyleIndex = DEFAULT_NAV_STYLE;
         }
         navStyleSpinner.setSelection(navStyleIndex, false);
@@ -191,6 +193,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         setupBottomNav();
         populateDeviceInfo();
         updatePermissionCard();
+        initMotionSettings();
 
         try {
             Shizuku.addRequestPermissionResultListener(shizukuListener);
@@ -206,7 +209,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         findViewById(R.id.saveSettingsBtn).setOnClickListener(v -> {
             saveSettingsToPlan();
             Toast.makeText(this, "设置已保存", Toast.LENGTH_SHORT).show();
-            log(OK, "✓ 高级设置已保存到当前方案");
+            log(OK, "✓ 高级设置与 CurseForge API Key 已保存");
         });
         findViewById(R.id.donateBtn).setOnClickListener(v ->
                 Toast.makeText(this, "感谢支持！捐赠入口即将开放", Toast.LENGTH_SHORT).show());
@@ -245,8 +248,12 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         findViewById(R.id.planBtn).setOnClickListener(planLauncher);
 
         scanBtn.setOnClickListener(v -> runTask("检索文件", () ->
-                OptimizerEngine.scan(workDir, plan, readSide(), readModules(), this)));
-        optimizeBtn.setOnClickListener(v -> runTask("开始优化", this::doOptimize));
+                OptimizerEngine.scan(workDir, plan, readModules(), this)));
+        optimizeBtn.setOnClickListener(v -> MiuixDialog.show(this,
+                getString(R.string.optimize_warning_title),
+                getString(R.string.optimize_warning_message),
+                getString(R.string.optimize_warning_continue),
+                () -> runTask("开始优化", this::doOptimize)));
         findViewById(R.id.fixBtn).setOnClickListener(v -> runTask("冲突修复", this::doFixConflicts));
         restoreBtn.setOnClickListener(v -> runTask("恢复备份", this::doRestore));
 
@@ -257,25 +264,122 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         findViewById(R.id.exportLogBtn).setOnClickListener(v -> shareLog(false));
         findViewById(R.id.shareLogBtn).setOnClickListener(v -> shareLog(true));
 
-        findViewById(R.id.downloadPlanBtn).setOnClickListener(v -> openUrl(getString(R.string.download_plan_url)));
         findViewById(R.id.officialBtn).setOnClickListener(v -> openUrl("https://b23.tv/wbQIyt2"));
-        findViewById(R.id.appUpdateBtn).setOnClickListener(v -> openUrl(getString(R.string.app_update_netdisk_url)));
+        findViewById(R.id.githubRepoBtn).setOnClickListener(v -> openUrl(getString(R.string.about_github_repo_url)));
+        View rootContainer = findViewById(R.id.rootContainer);
+        View appUpdateBtn = findViewById(R.id.appUpdateBtn);
+        View downloadPlanBtn = findViewById(R.id.downloadPlanBtn);
+        if (rootContainer instanceof ViewGroup && appUpdateBtn != null) {
+            netdiskPopup = new NetdiskExpandPopup(this, (ViewGroup) rootContainer, contentRoot, appUpdateBtn);
+            netdiskPopup.setStyleProvider(this::currentLiquidStyle);
+            netdiskPopup.setOnOptionSelected(option -> {
+                if (option == NetdiskPopupView.OPTION_BAIDU) {
+                    openUrl(getString(R.string.app_update_netdisk_url));
+                } else if (option == NetdiskPopupView.OPTION_QUARK) {
+                    openUrl(getString(R.string.app_update_netdisk_url_quark));
+                }
+            });
+            appUpdateBtn.setOnClickListener(v -> {
+                if (planNetdiskPopup != null && planNetdiskPopup.isShowing()) planNetdiskPopup.dismiss(true);
+                if (netdiskPopup != null) netdiskPopup.toggle();
+            });
+        }
+        if (rootContainer instanceof ViewGroup && downloadPlanBtn != null) {
+            planNetdiskPopup = new NetdiskExpandPopup(this, (ViewGroup) rootContainer, contentRoot, downloadPlanBtn);
+            planNetdiskPopup.setStyleProvider(this::currentLiquidStyle);
+            planNetdiskPopup.setOnOptionSelected(option -> {
+                if (option == NetdiskPopupView.OPTION_BAIDU) {
+                    openUrl(getString(R.string.download_plan_url_baidu));
+                } else if (option == NetdiskPopupView.OPTION_QUARK) {
+                    openUrl(getString(R.string.download_plan_url_quark));
+                }
+            });
+            downloadPlanBtn.setOnClickListener(v -> {
+                if (netdiskPopup != null && netdiskPopup.isShowing()) netdiskPopup.dismiss(true);
+                if (planNetdiskPopup != null) planNetdiskPopup.toggle();
+            });
+        }
+        if (pageAbout instanceof android.widget.ScrollView) {
+            ((android.widget.ScrollView) pageAbout).setOnScrollChangeListener(
+                    (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                        if (netdiskPopup != null && netdiskPopup.isShowing()) netdiskPopup.dismiss(false);
+                    });
+        }
+        if (pageHome instanceof android.widget.ScrollView) {
+            ((android.widget.ScrollView) pageHome).setOnScrollChangeListener(
+                    (v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                        if (planNetdiskPopup != null && planNetdiskPopup.isShowing()) {
+                            planNetdiskPopup.dismiss(false);
+                        }
+                    });
+        }
+        findViewById(R.id.checkUpdateBtn).setOnClickListener(v -> UpdateChecker.checkManually(this));
+        findViewById(R.id.settingsCfKeyLink).setOnClickListener(v -> openUrl(getString(R.string.cf_api_key_console_url)));
         findViewById(R.id.refLiquidGlass).setOnClickListener(v -> openUrl(getString(R.string.about_ref_liquid_glass_url)));
         findViewById(R.id.refMiuix).setOnClickListener(v -> openUrl(getString(R.string.about_ref_miuix_url)));
         findViewById(R.id.refVideo).setOnClickListener(v -> openUrl(getString(R.string.about_ref_video_url)));
 
-        log(INFO, "整合包优化助手 v2.4 已就绪 · 自动优化整合包，规则完全自主配置");
+        log(INFO, "整合包优化助手 v" + appVersionName() + " 已就绪 · 自动优化整合包，规则完全自主配置");
         log(INFO, "当前方案: " + plan.name + "（模组规则 " + plan.mods.size()
                 + " / 配置规则 " + plan.configs.size() + " / 冲突规则 " + plan.conflicts.size() + "）");
         log(INFO, "选择整合包目录或 .zip 压缩包开始。");
         checkPrivilegeAsync(false);
+        if (savedInstanceState == null) UpdateChecker.checkOnLaunch(this);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (!PrivilegedIO.isReady()) checkPrivilegeAsync(true);
-        else updatePermissionCard();
+        if (!PrivilegedIO.isReady()) {
+            checkPrivilegeAsync(true);
+        } else {
+            // 首次进入 App 启动后台扫描；从扫描页返回则继续未完成的断点扫描
+            if (!autoScanAttempted) {
+                autoScanAttempted = true;
+                AutoScan.startBackgroundOnAppEntry(this);
+            } else {
+                AutoScan.resumeIfPending(this);
+            }
+            updatePermissionCard();
+        }
+    }
+
+    /** 权限就绪后的统一入口：首次进入 App 触发后台扫描，否则尝试续扫 */
+    private void onPrivilegeReadyForAutoScan() {
+        updatePermissionCard();
+        if (!autoScanAttempted) {
+            autoScanAttempted = true;
+            AutoScan.startBackgroundOnAppEntry(this);
+        } else {
+            AutoScan.resumeIfPending(this);
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // 用户离开 App（回桌面/切换应用）后，下次回到 App 视为重新进入，触发后台扫描
+        autoScanAttempted = false;
+    }
+
+    @Override
+    protected void onPause() {
+        if (netdiskPopup != null) netdiskPopup.dismiss(false);
+        if (planNetdiskPopup != null) planNetdiskPopup.dismiss(false);
+        super.onPause();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (planNetdiskPopup != null && planNetdiskPopup.isShowing()) {
+            planNetdiskPopup.dismiss(true);
+            return;
+        }
+        if (netdiskPopup != null && netdiskPopup.isShowing()) {
+            netdiskPopup.dismiss(true);
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -292,14 +396,19 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     private void setupBottomNav() {
         bottomNav = findViewById(R.id.bottomNav);
         bottomNav.removeAllViews();
-        // 背景采样：页面内容变化时先离屏拍一份快照；胶囊重绘时只贴这张稳定快照，
-        // 不在导航栏绘制回调里递归整页重绘，避免每帧重采样造成闪黑或掉帧。
+        // 导航栏（含按压放大的指示器与图标文字）始终置顶绘制
+        bottomNav.bringToFront();
+        // 实时背景：每次绘制胶囊时直接把当前页面内容画进采样画布（contentRoot 与导航栏同级，
+        // 不会递归到导航栏自身），滚动了多少、页面滑到哪一帧，玻璃折射/模糊就是哪一帧。
         bottomNav.setBackdrop(canvas -> {
-            Bitmap snap = navBackdropBitmap;
-            if (snap == null) return;
+            if (contentRoot == null) return;
             bottomNav.getLocationInWindow(navWindowPos);
-            canvas.drawBitmap(snap, navBackdropLeft - navWindowPos[0],
-                    navBackdropTop - navWindowPos[1], navBackdropPaint);
+            contentRoot.getLocationInWindow(contentWindowPos);
+            canvas.save();
+            canvas.translate(contentWindowPos[0] - navWindowPos[0],
+                    contentWindowPos[1] - navWindowPos[1]);
+            contentRoot.draw(canvas);
+            canvas.restore();
         });
         // 背景变化来源：页面滚动、布局变化，以及各处的显式刷新
         if (contentRoot != null) {
@@ -313,7 +422,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         navTexts = new TextView[4];
         for (int i = 0; i < 4; i++) {
             final int index = i;
-            GlassTabs.Label label = new GlassTabs.Label(this);
+            LiquidGlassTabs.Label label = new LiquidGlassTabs.Label(this);
             label.setClickable(true);
             label.setFocusable(true);
             label.setContentDescription(getString(labelIds[i]));
@@ -338,205 +447,142 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             navTexts[i] = text;
         }
         bottomNav.setListener(this::selectTab);
-        navTouchSlop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
-        // 长按拖动导航键时，整个导航胶囊向手指方向弹性小幅偏移，松手回弹原位；
-        // 拖拽移动到其他栏目位置时立即正常切换页面。
-        bottomNav.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    cancelNavOffsetAnimator();
-                    navDragStartRawX = e.getRawX();
-                    navDragStartRawY = e.getRawY();
-                    navDragging = false;
-                    break;
-                case MotionEvent.ACTION_MOVE: {
-                    float dx = e.getRawX() - navDragStartRawX;
-                    float dy = e.getRawY() - navDragStartRawY;
-                    applyNavDragOffset(dx, dy);
-                    if (!navDragging && Math.hypot(dx, dy) > navTouchSlop) navDragging = true;
-                    if (navDragging) {
-                        int target = nearestNavItem(e.getRawX());
-                        if (target >= 0 && target != currentTab) selectTab(target);
-                    }
-                    break;
-                }
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    navDragging = false;
-                    settleNavOffset();
-                    break;
-                default:
-                    break;
-            }
-            return false;
-        });
         applyNavStyle();
+        bottomNav.setSelectedIndex(0);
         selectTab(0);
     }
 
-    /** 查找手指横向位置最近的导航栏目（用于拖拽移动过程中切换页面） */
-    private int nearestNavItem(float rawX) {
-        if (navItems == null) return -1;
-        int best = -1;
-        float bestDist = Float.MAX_VALUE;
-        int[] loc = new int[2];
-        for (int i = 0; i < navItems.length; i++) {
-            View item = navItems[i];
-            if (item == null || item.getWidth() <= 0) continue;
-            item.getLocationOnScreen(loc);
-            float cx = loc[0] + item.getWidth() * 0.5f;
-            float d = Math.abs(rawX - cx);
-            if (d < bestDist) {
-                bestDist = d;
-                best = i;
-            }
+    /** 设置页「APP动效」开关 / 强度：即时生效并持久化 */
+    private void initMotionSettings() {
+        LiquidToggleView glass = findViewById(R.id.glassEffectSwitch);
+        LiquidToggleView nav = findViewById(R.id.navMotionSwitch);
+        LiquidToggleView toggle = findViewById(R.id.toggleMotionSwitch);
+        LiquidToggleView page = findViewById(R.id.pageMotionSwitch);
+        Spinner level = findViewById(R.id.motionLevelSpinner);
+        if (glass != null) glass.setChecked(MotionConfig.glassEnabled);
+        if (nav != null) nav.setChecked(MotionConfig.navMotionEnabled);
+        if (toggle != null) toggle.setChecked(MotionConfig.toggleMotionEnabled);
+        if (page != null) page.setChecked(MotionConfig.pageMotionEnabled);
+        if (glass != null) {
+            glass.setOnCheckedChangeListener((v, checked) -> {
+                MotionConfig.glassEnabled = checked;
+                AppMotionConfig.save(this);
+                if (bottomNav != null) bottomNav.onMotionSettingsChanged();
+                refreshToggleAppearance();
+            });
         }
-        return best;
-    }
-
-    /** 拖动导航栏时向手指方向小幅偏移（最大约 7dp，tanh 阻尼逐渐饱和） */
-    private void applyNavDragOffset(float dxPx, float dyPx) {
-        if (bottomNav == null) return;
-        float max = 7f * getResources().getDisplayMetrics().density;
-        float tx = max * (float) Math.tanh(dxPx * 0.09f / max);
-        float ty = max * (float) Math.tanh(dyPx * 0.09f / max);
-        bottomNav.setTranslationX(tx);
-        bottomNav.setTranslationY(ty);
-    }
-
-    private void cancelNavOffsetAnimator() {
-        if (navOffsetAnimator != null) {
-            ValueAnimator running = navOffsetAnimator;
-            navOffsetAnimator = null;
-            running.cancel();
+        if (nav != null) {
+            nav.setOnCheckedChangeListener((v, checked) -> {
+                MotionConfig.navMotionEnabled = checked;
+                AppMotionConfig.save(this);
+                if (bottomNav != null) bottomNav.onMotionSettingsChanged();
+            });
         }
-    }
-
-    /** 松手后导航栏带轻微回弹回到原位 */
-    private void settleNavOffset() {
-        if (bottomNav == null) return;
-        final float fromX = bottomNav.getTranslationX();
-        final float fromY = bottomNav.getTranslationY();
-        cancelNavOffsetAnimator();
-        if (Math.abs(fromX) < 0.5f && Math.abs(fromY) < 0.5f) {
-            bottomNav.setTranslationX(0f);
-            bottomNav.setTranslationY(0f);
-            return;
+        if (toggle != null) {
+            toggle.setOnCheckedChangeListener((v, checked) -> {
+                MotionConfig.toggleMotionEnabled = checked;
+                AppMotionConfig.save(this);
+                refreshToggleAppearance();
+            });
         }
-        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(300);
-        anim.setInterpolator(new OvershootInterpolator(0.85f));
-        anim.addUpdateListener(a -> {
-            if (bottomNav == null) return;
-            float remain = 1f - (float) a.getAnimatedValue();
-            bottomNav.setTranslationX(fromX * remain);
-            bottomNav.setTranslationY(fromY * remain);
-        });
-        anim.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator a) {
-                if (bottomNav != null) {
-                    bottomNav.setTranslationX(0f);
-                    bottomNav.setTranslationY(0f);
+        if (page != null) {
+            page.setOnCheckedChangeListener((v, checked) -> {
+                MotionConfig.pageMotionEnabled = checked;
+                AppMotionConfig.save(this);
+                refreshToggleAppearance();
+            });
+        }
+        if (level != null) {
+            level.setSelection(MotionConfig.level, false);
+            level.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override
+                public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                    if (position == MotionConfig.level) return;
+                    MotionConfig.level = position;
+                    AppMotionConfig.save(MainActivity.this);
                 }
-            }
-        });
-        navOffsetAnimator = anim;
-        anim.start();
+
+                @Override
+                public void onNothingSelected(AdapterView<?> parent) {
+                }
+            });
+        }
+    }
+
+    /** 配置变化后刷新页面内所有液态玻璃开关 */
+    private void refreshToggleAppearance() {
+        View root = findViewById(android.R.id.content);
+        refreshToggleRecursive(root);
+    }
+
+    private void refreshToggleRecursive(View v) {
+        if (v == null) return;
+        if (v instanceof LiquidToggleView) {
+            v.invalidate();
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) refreshToggleRecursive(g.getChildAt(i));
+        }
     }
 
     /** 应用液态玻璃导航栏风格（8 款预设，随深浅色自动适配前景色） */
-    private void applyNavStyle() {
-        if (bottomNav == null) return;
+    private LiquidGlassStyle currentLiquidStyle() {
         boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
-        GlassStyle style = NavGlassStyles.create(navStyleIndex, night);
+        return LiquidGlassStyle.create(navStyleIndex, night);
+    }
+
+    private void applyNavStyle() {
+        if (bottomNav == null) return;
+        LiquidGlassStyle style = currentLiquidStyle();
         bottomNav.setGlassStyle(style);
-        for (int i = 0; i < navItems.length; i++) {
-            if (navIcons[i] != null) navIcons[i].setColorFilter(style.foreground);
-            if (navTexts[i] != null) navTexts[i].setTextColor(style.foreground);
-            if (navItems[i] != null) navItems[i].setAlpha(i == currentTab ? 1f : 0.62f);
-        }
+        applyNavItemTints();
         bottomNav.invalidate();
+    }
+
+    /** 导航项配色：选中项用强调色（蓝），未选中项用前景色并降到 62% 透明度（对应玄戒工具箱底栏） */
+    private void applyNavItemTints() {
+        if (bottomNav != null) bottomNav.refreshTints();
     }
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private final Runnable navBackdropCaptureTask = new Runnable() {
-        @Override
-        public void run() {
-            navBackdropCapturePosted = false;
-            if (!navBackdropDirty) return;
-            refreshNavBackdropNow();
+    /** 读取当前安装包的 versionName，取不到时回退到与构建配置同步的兜底版本 */
+    private String appVersionName() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (v != null && !v.trim().isEmpty()) return v.trim();
+        } catch (Exception ignored) {
         }
-    };
-
-    /** 标记背景变化，并在下一帧动画阶段（布局/绘制之前）刷新快照，再让胶囊重绘 */
-    private void invalidateNavGlass() {
-        navBackdropDirty = true;
-        if (contentRoot == null || bottomNav == null) return;
-        if (!navBackdropCapturePosted) {
-            navBackdropCapturePosted = true;
-            contentRoot.postOnAnimation(navBackdropCaptureTask);
-        }
+        return PlanImporter.CURRENT_APP_VERSION;
     }
 
-    /** 立即把当前页面内容离屏绘制为快照（仅在 UI 线程、绘制流程之外调用），并触发胶囊重绘 */
-    private void refreshNavBackdropNow() {
-        if (bottomNav == null || contentRoot == null) return;
-        int nw = bottomNav.getWidth(), nh = bottomNav.getHeight();
-        if (nw <= 0 || nh <= 0) return;
-        bottomNav.getLocationInWindow(navWindowPos);
-        contentRoot.getLocationInWindow(contentWindowPos);
-        float density = getResources().getDisplayMetrics().density;
-        // 覆盖玻璃折射/高光采样所需范围（与 GlassLens 内部补丁尺寸对应）
-        int marginX = (int) Math.ceil(nw * 0.35f + 34 * density);
-        int marginY = (int) Math.ceil(nh * 0.35f + 34 * density);
-        int left = navWindowPos[0] - marginX;
-        int top = navWindowPos[1] - marginY;
-        int bw = nw + marginX * 2;
-        int bh = nh + marginY * 2;
-        if (bw <= 0 || bh <= 0) return;
-        if (navBackdropBitmap == null || navBackdropBitmap.getWidth() != bw
-                || navBackdropBitmap.getHeight() != bh) {
-            navBackdropBitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-            navBackdropCanvas = new Canvas(navBackdropBitmap);
-        }
-        navBackdropLeft = left;
-        navBackdropTop = top;
-        navBackdropCanvas.drawColor(getColor(R.color.bg));
-        int save = navBackdropCanvas.save();
-        navBackdropCanvas.translate(contentWindowPos[0] - left, contentWindowPos[1] - top);
-        try {
-            contentRoot.draw(navBackdropCanvas);
-        } finally {
-            navBackdropCanvas.restoreToCount(save);
-        }
-        navBackdropDirty = false;
+    /** 页面滚动、布局变化或转场逐帧触发：立即重绘导航栏以实时渲染背景玻璃 */
+    private void invalidateNavGlass() {
         if (bottomNav != null) bottomNav.invalidate();
     }
 
     private void selectTab(int index) {
         View[] pages = {pageHome, pageTools, pageSettings, pageAbout};
         if (index == currentTab) return;
+        if (netdiskPopup != null) netdiskPopup.dismiss(false);
+        if (planNetdiskPopup != null) planNetdiskPopup.dismiss(false);
         int prev = currentTab;
         currentTab = index;
         if (bottomNav != null) bottomNav.setSelectedIndex(index);
-        for (int i = 0; i < navItems.length; i++) {
-            if (navItems[i] != null) navItems[i].setAlpha(i == index ? 1f : 0.62f);
-        }
+        applyNavItemTints();
         if (pageAnimator != null) {
             ValueAnimator running = pageAnimator;
             pageAnimator = null;
             running.cancel();
         }
-        // 清理与本次切换无关的页面
+        // 清理与本次切换无关的页面；使用 INVISIBLE 保留已测量布局，之后切换无需重新 measure/layout
         for (int i = 0; i < pages.length; i++) {
             if (i == index || i == prev) continue;
             View p = pages[i];
-            p.setVisibility(View.GONE);
+            p.setVisibility(View.INVISIBLE);
             p.setAlpha(1f);
             p.setTranslationX(0f);
             p.setTranslationY(0f);
@@ -544,6 +590,20 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         final View target = pages[index];
         target.setTranslationY(0f);
         target.setTranslationX(0f);
+        if (!MotionConfig.pageMotionEnabled) {
+            for (int i = 0; i < pages.length; i++) {
+                View p = pages[i];
+                p.setVisibility(i == index ? View.VISIBLE : View.INVISIBLE);
+                p.setAlpha(1f);
+                p.setTranslationX(0f);
+                p.setTranslationY(0f);
+                applyMotionBlur(p, 0f);
+            }
+            if (index == 0) updatePermissionCard();
+            if (index == 3) populateDeviceInfo();
+            invalidateNavGlass();
+            return;
+        }
         // 模仿 HyperLight 页面转场：整页并排横向滑动（旧页向反方向滑出）+ 速度驱动运动模糊 + 轻微阻尼回弹；
         // 全部在 UI 线程逐帧更新，并同步刷新玻璃背景快照，避免动画结束时跳变闪烁。
         final View old = (prev >= 0 && prev < pages.length) ? pages[prev] : null;
@@ -567,24 +627,38 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         anim.setDuration(duration);
         anim.setInterpolator(new OvershootInterpolator(old == null ? 0.45f : 0.55f));
         final float[] st = {inFrom, 0f, 0f}; // 上一帧位移、平滑后模糊半径(px)、上一帧时间(ns)
+        final float[] targetBlurApplied = {Float.NaN};
+        final float[] oldBlurApplied = {Float.NaN};
+        final int[] slowFrames = {0};
+        final boolean[] blurAllowed = {true};
         anim.addUpdateListener(a -> {
             long now = System.nanoTime();
             float t = (float) a.getAnimatedValue();
             float tx = inFrom * (1f - t);
             float dt = st[2] == 0f ? 0.016f : Math.max(0.004f, (now - st[2]) * 1e-9f);
+            if (st[2] != 0f) {
+                // 连续掉帧时关闭整页模糊，把 GPU 让给页面滑动本身
+                if (dt > 0.026f) {
+                    if (++slowFrames[0] >= 2) blurAllowed[0] = false;
+                } else if (slowFrames[0] > 0) {
+                    slowFrames[0]--;
+                }
+            }
             float speedDp = Math.abs(tx - st[0]) / density / dt;
-            float blurTarget = Math.min(MOTION_BLUR_MAX_DP, speedDp * MOTION_BLUR_FACTOR) * density;
+            float blurTarget = blurAllowed[0]
+                    ? Math.min(MOTION_BLUR_MAX_DP, speedDp * MOTION_BLUR_FACTOR) * density : 0f;
             float blur = st[1] + (blurTarget - st[1]) * 0.55f;
+            if (blur < 0.35f) blur = 0f;
             st[0] = tx;
             st[1] = blur;
             st[2] = now;
             target.setTranslationX(tx);
-            applyMotionBlur(target, blur);
+            applyMotionBlurQuantized(target, blur, targetBlurApplied);
             if (old != null) {
                 old.setTranslationX(outTo * t);
-                applyMotionBlur(old, blur);
+                applyMotionBlurQuantized(old, blur, oldBlurApplied);
             }
-            refreshNavBackdropNow();
+            invalidateNavGlass();
         });
         anim.addListener(new AnimatorListenerAdapter() {
             @Override
@@ -595,17 +669,18 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
 
             @Override
             public void onAnimationEnd(Animator a) {
+                if (pageAnimator == a) pageAnimator = null;
                 if (currentTab != index) return;
                 target.setAlpha(1f);
                 target.setTranslationX(0f);
                 applyMotionBlur(target, 0f);
                 if (old != null) {
-                    old.setVisibility(View.GONE);
+                    old.setVisibility(View.INVISIBLE);
                     old.setAlpha(1f);
                     old.setTranslationX(0f);
                     applyMotionBlur(old, 0f);
                 }
-                refreshNavBackdropNow();
+                invalidateNavGlass();
             }
         });
         pageAnimator = anim;
@@ -618,8 +693,22 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     // ==================== 页面转场运动模糊 ====================
 
     /** 单帧水平运动模糊强度：限制最大模糊半径并随帧速度变化（API 31+ 生效，更低版本仅滑动） */
-    private static final float MOTION_BLUR_MAX_DP = 8.5f;
-    private static final float MOTION_BLUR_FACTOR = 0.0045f;
+    private static final float MOTION_BLUR_MAX_DP = 6.0f;
+    private static final float MOTION_BLUR_FACTOR = 0.0038f;
+
+    /** 仅在模糊半径变化明显时重建 RenderEffect，减少逐帧分配与无效重设 */
+    private void applyMotionBlurQuantized(View v, float radiusPx, float[] applied) {
+        if (v == null) return;
+        if (radiusPx <= 0.35f) {
+            if (!Float.isNaN(applied[0])) {
+                applyMotionBlur(v, 0f);
+                applied[0] = Float.NaN;
+            }
+        } else if (Float.isNaN(applied[0]) || Math.abs(applied[0] - radiusPx) >= 0.75f) {
+            applyMotionBlur(v, radiusPx);
+            applied[0] = radiusPx;
+        }
+    }
 
     private void applyMotionBlur(View v, float radiusPx) {
         if (v == null || Build.VERSION.SDK_INT < 31) return;
@@ -657,25 +746,52 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         }
         privilegeChecked = true;
         if (PrivilegedIO.isReady()) {
-            updatePermissionCard();
+            onPrivilegeReadyForAutoScan();
             return;
         }
         new Thread(() -> {
             boolean ok = PrivilegedIO.enableRoot() || PrivilegedIO.enableShizuku();
+            if (PrivilegedIO.mode == PrivilegedIO.MODE_SHIZUKU) {
+                PrivilegedIO.detectShizukuIdentity();
+            }
+            if (ok) PrivilegedIO.resolveZlShared();
             uiHandler.post(() -> {
-                updatePermissionCard();
-                if (ok) log(OK, "✓ 检测到 " + PrivilegedIO.modeLabel());
+                if (ok) {
+                    log(OK, "✓ 检测到 " + PrivilegedIO.modeLabel());
+                    onPrivilegeReadyForAutoScan();
+                } else {
+                    updatePermissionCard();
+                }
             });
         }, "privilege-check").start();
+    }
+
+    /** Shizuku 就绪后：后台探测运行身份与 ZL 共有目录，再启动后台扫描并刷新权限卡片 */
+    private void finishShizukuReady() {
+        new Thread(() -> {
+            PrivilegedIO.detectShizukuIdentity();
+            PrivilegedIO.resolveZlShared();
+            uiHandler.post(this::onPrivilegeReadyForAutoScan);
+        }, "shizuku-ready").start();
     }
 
     private void updatePermissionCard() {
         boolean root = PrivilegedIO.mode == PrivilegedIO.MODE_ROOT;
         boolean shizuku = PrivilegedIO.mode == PrivilegedIO.MODE_SHIZUKU && PrivilegedIO.isReady();
+        boolean shizukuRoot = shizuku && PrivilegedIO.isShizukuRoot();
+        int state = root ? 1 : (shizuku ? (shizukuRoot ? 3 : 2) : 0);
+        if (state == permCardState) return;
+        permCardState = state;
         if (root || shizuku) {
             statusCard.setBackgroundResource(R.drawable.bg_status_ok);
             statusTitle.setText(root ? R.string.perm_root : R.string.perm_shizuku);
-            statusSub.setText("权限已就绪 · 可访问启动器私有目录");
+            if (root) {
+                statusSub.setText("权限已就绪 · Root 身份可访问启动器私有与共有目录");
+            } else if (shizukuRoot) {
+                statusSub.setText("权限已就绪 · Shizuku 已具备 Root 级访问能力");
+            } else {
+                statusSub.setText("权限已就绪 · Shizuku 可直接访问启动器私有与共有目录");
+            }
             statusBottom.setText(R.string.app_name);
             statusIcon.setImageResource(R.drawable.ic_check_circle);
             statusIcon.setColorFilter(getColor(R.color.status_ok_accent));
@@ -703,11 +819,12 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
                 if (ok) {
                     log(OK, "✓ 已获取 Root 权限（已跳过 Shizuku 授权）");
                     Toast.makeText(this, "已获取 Root 权限", Toast.LENGTH_SHORT).show();
+                    onPrivilegeReadyForAutoScan();
                 } else {
                     log(WARN, "未检测到可用 Root 权限，请尝试获取 Shizuku 权限");
                     Toast.makeText(this, "未检测到 Root 权限，请尝试获取 Shizuku 权限", Toast.LENGTH_LONG).show();
+                    updatePermissionCard();
                 }
-                updatePermissionCard();
             });
         }, "root-request").start();
     }
@@ -720,7 +837,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         }
         if (PrivilegedIO.enableShizuku()) {
             log(OK, "✓ Shizuku 已授权");
-            updatePermissionCard();
+            finishShizukuReady();
             return;
         }
         if (!PrivilegedIO.shizukuBinderReady()) {
@@ -749,8 +866,8 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         if (name == null || name.trim().isEmpty()) {
             name = Build.MANUFACTURER + " " + Build.MODEL;
         }
-        deviceNameText.setText(name);
-        deviceModelText.setText(Build.MODEL);
+        setTextIfChanged(deviceNameText, name);
+        setTextIfChanged(deviceModelText, Build.MODEL);
 
         String os = getProp("ro.mi.os.version.incremental");
         if (os == null || os.trim().isEmpty()) os = getProp("ro.miui.ui.version.name");
@@ -763,9 +880,16 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         } else {
             osLabel = Build.DISPLAY;
         }
-        deviceOsText.setText(osLabel);
-        deviceAndroidText.setText("Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")");
+        setTextIfChanged(deviceOsText, osLabel);
+        setTextIfChanged(deviceAndroidText, "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")");
         invalidateNavGlass();
+    }
+
+    private static void setTextIfChanged(TextView tv, CharSequence text) {
+        if (tv == null) return;
+        CharSequence cur = tv.getText();
+        if (cur != null && cur.toString().equals(text.toString())) return;
+        tv.setText(text);
     }
 
     private static String getProp(String key) {
@@ -783,6 +907,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         backupSwitch.setChecked(s.backup);
         overwriteSwitch.setChecked(s.overwriteConfigs);
         autoFixSwitch.setChecked(s.autoFixConflicts);
+        if (cfApiKeyEdit != null) cfApiKeyEdit.setText(CursePackStore.readApiKey(this));
     }
 
     private void saveSettingsToPlan() {
@@ -790,22 +915,23 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         s.backup = backupSwitch.isChecked();
         s.overwriteConfigs = overwriteSwitch.isChecked();
         s.autoFixConflicts = autoFixSwitch.isChecked();
+        if (cfApiKeyEdit != null) {
+            CursePackStore.saveApiKey(this, cfApiKeyEdit.getText().toString().trim());
+        }
         Plan.save(this, plan);
     }
 
     private void refreshPlanSummary() {
-        if (plan.mods.isEmpty() && plan.configs.isEmpty() && plan.conflicts.isEmpty()) {
+        if (plan.settings.cursePack || CursePackStore.exists(this)) {
+            currentPlanText.setText("当前方案: " + plan.name
+                    + " · CurseForge 整合包模式 · 点击「开始优化」下载模组并释放 overrides");
+        } else if (plan.mods.isEmpty() && plan.configs.isEmpty() && plan.conflicts.isEmpty()) {
             currentPlanText.setText("当前未导入优化方案 · 请先点击上方「下载优化方案」获取方案压缩包，再到「优化方案配置」中导入 zip");
         } else {
             currentPlanText.setText("当前方案: " + plan.name + "  ·  模组 " + plan.mods.size()
                     + " 条 / 配置 " + plan.configs.size() + " 条 / 冲突 " + plan.conflicts.size() + " 条");
         }
         invalidateNavGlass();
-    }
-
-    private int readSide() {
-        // 优化端类型仅保留客户端
-        return 0;
     }
 
     private Set<String> readModules() {
@@ -820,14 +946,11 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             if (res == RESULT_OK && data != null) {
                 ArrayList<String> paths = data.getStringArrayListExtra("instance_paths");
                 ArrayList<String> names = data.getStringArrayListExtra("instance_names");
-                ArrayList<String> sides = data.getStringArrayListExtra("instance_sides");
                 if (paths != null && !paths.isEmpty()) {
                     launcherPaths.clear();
                     launcherNames.clear();
-                    launcherSides.clear();
                     launcherPaths.addAll(paths);
                     if (names != null) launcherNames.addAll(names);
-                    if (sides != null) launcherSides.addAll(sides);
                     selectedUri = null;
                                 String title = launcherNames.isEmpty() ? new File(paths.get(0)).getName() : launcherNames.get(0);
                     String show = launcherPaths.size() == 1 ? "[启动器实例] " + title
@@ -835,8 +958,8 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
                     pathText.setText(show);
                     pathText.setTextColor(getColor(R.color.text_main));
                     selectTab(1);
-                    log(OK, "✓ 已选中 " + launcherPaths.size() + " 个启动器实例，开始释放优化文件...");
-                    runTask("释放优化文件", this::doOptimizeLauncherInstances);
+                    log(OK, "✓ 已选中 " + launcherPaths.size() + " 个启动器实例，请点击「开始优化」执行安装/释放");
+                    Toast.makeText(this, "已选中实例，请点击「开始优化」执行", Toast.LENGTH_SHORT).show();
                 }
             }
             return;
@@ -863,7 +986,6 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         selectedUri = uri;
         launcherPaths.clear();
         launcherNames.clear();
-        launcherSides.clear();
         runTask("载入整合包", () -> {
             String name = ZipHelper.loadToWorkDir(this, uri, workDir);
             uiHandler.post(() -> {
@@ -872,7 +994,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             });
             OptimizerEngine.DetectionResult d = OptimizerEngine.detect(workDir);
             log(OK, "✓ 已载入: " + name);
-            log(INFO, "识别: MC " + d.mcVersion + " / " + d.loader + " / " + d.side
+            log(INFO, "识别: MC " + d.mcVersion + " / " + d.loader
                     + " · MOD " + d.modCount + " 个 · 配置 " + d.configCount + " 个");
         });
     }
@@ -891,6 +1013,10 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             return;
         }
         if (!requirePack()) return;
+        if (isCursePackMode()) {
+            installCursePackToPack();
+            return;
+        }
         if (!plan.settings.unpackOnly && plan.mods.isEmpty() && plan.configs.isEmpty() && plan.conflicts.isEmpty()) {
             log(WARN, "当前未导入优化方案，请先下载方案压缩包并在「优化方案配置」中导入");
             return;
@@ -902,11 +1028,12 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             return;
         }
         OptimizerEngine.Result r = OptimizerEngine.optimize(
-                workDir, plan, readSide(), readModules(), externalFilesDir, this);
+                workDir, plan, readModules(), externalFilesDir, this);
         if (!r.success) return;
         Set<String> changed = new HashSet<>(r.changedFiles);
-        releasePlanFiles(changed);
-        writeBack(changed, "优化完成");
+        Set<String> removed = new HashSet<>();
+        releasePlanFiles(changed, removed);
+        writeBack(changed, "优化完成", removed);
     }
 
     /** 清单型方案：直接把方案 zip 中全部文件解压覆盖到目标目录（实例根目录或整合包 overrides/） */
@@ -916,8 +1043,9 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             return;
         }
         Set<String> changed = new HashSet<>();
-        releasePlanFiles(changed);
-        if (changed.isEmpty()) {
+        Set<String> removed = new HashSet<>();
+        releasePlanFiles(changed, removed);
+        if (changed.isEmpty() && removed.isEmpty()) {
             log(WARN, "方案压缩包内没有可释放的文件");
             return;
         }
@@ -926,7 +1054,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             OptimizerEngine.diagnose(workDir, plan, d, this);
         } catch (Throwable ignored) {
         }
-        writeBack(changed, "优化完成");
+        writeBack(changed, "优化完成", removed);
     }
 
     /** 在功能页处理扫描页选中的启动器实例：把方案 zip 内全部文件解压到实例目录覆盖同名文件后写回 */
@@ -940,6 +1068,10 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
             return;
         }
         plan = Plan.load(this);
+        if (isCursePackMode()) {
+            installCursePackToInstances();
+            return;
+        }
         if (plan.mods.isEmpty() && plan.configs.isEmpty() && plan.conflicts.isEmpty()) {
             log(WARN, "当前未导入优化方案，请先下载方案压缩包并在「优化方案配置」中导入");
             return;
@@ -967,15 +1099,15 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
                 ZipHelper.deleteRecursive(local);
                 PrivilegedIO.copyDirToLocal(path, local);
                 Set<String> changed = new HashSet<>();
+                Set<String> removed = new HashSet<>();
                 if (unpackOnly) {
-                    Set<String> released = PlanPackage.releaseToWorkDir(this, local, "");
+                    Set<String> released = PlanPackage.releaseToWorkDir(this, local, "", this, removed);
                     changed.addAll(released);
                     log(OK, "✓ 已解压方案压缩包内 " + released.size()
                             + " 个文件到实例目录（同名文件已替换）");
                 } else {
-                    int side = 0; // 优化端类型仅保留客户端
                     OptimizerEngine.Result r = OptimizerEngine.optimize(
-                            local, plan, side, allModules, externalFilesDir, this);
+                            local, plan, allModules, externalFilesDir, this);
                     if (!r.success) {
                         fail++;
                         log(ERR, "✗ 处理失败: " + name + " · " + r.message);
@@ -983,7 +1115,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
                     }
                     changed.addAll(r.changedFiles);
                     if (PlanPackage.exists(this)) {
-                        Set<String> released = PlanPackage.releaseToWorkDir(this, local, "");
+                        Set<String> released = PlanPackage.releaseToWorkDir(this, local, "", this, removed);
                         changed.addAll(released);
                         log(OK, "✓ 已解压方案压缩包内 " + released.size()
                                 + " 个文件到实例目录（同名文件已替换）");
@@ -991,9 +1123,13 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
                         log(WARN, "未找到已导入的方案压缩包，跳过文件释放；请重新导入方案 zip");
                     }
                 }
-                if (changed.isEmpty()) {
+                if (changed.isEmpty() && removed.isEmpty()) {
                     log(WARN, "方案压缩包内没有可释放的文件: " + name);
                     continue;
+                }
+                if (!removed.isEmpty()) {
+                    PrivilegedIO.removeRemoteFiles(path, removed);
+                    log(OK, "✓ 已清理被禁用模组的原文件 " + removed.size() + " 个");
                 }
                 PrivilegedIO.syncFilesToRemote(local, path, changed);
                 ok++;
@@ -1006,6 +1142,101 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         log(OK, "=== 启动器实例释放完成：成功 " + ok + " / 失败 " + fail + " ===");
     }
 
+    private boolean isCursePackMode() {
+        return plan != null && (plan.settings.cursePack || CursePackStore.exists(this));
+    }
+
+    /** 解析 manifest 并通过 CurseForge API 下载附加文件到私有目录；失败时返回 null */
+    private CurseForgeInstaller.PreparedPack prepareCursePack() {
+        if (!CursePackStore.exists(this)) {
+            log(WARN, "未找到已导入的 CurseForge 整合包，请在「优化方案配置」中重新导入方案 zip");
+            return null;
+        }
+        String apiKey = CursePackStore.readApiKey(this);
+        try {
+            return CurseForgeInstaller.prepare(this, CursePackStore.zipFile(this), apiKey, this::log);
+        } catch (Throwable t) {
+            String m = t.getMessage();
+            log(ERR, "✗ CurseForge 整合包处理失败: " + (m == null ? t.getClass().getSimpleName() : m));
+            return null;
+        }
+    }
+
+    /** 开始优化：把 CurseForge 整合包的 overrides 与下载的模组 / 资源包 / 光影安装到所选启动器实例 */
+    private void installCursePackToInstances() {
+        CurseForgeInstaller.PreparedPack pack = prepareCursePack();
+        if (pack == null) return;
+        File workRoot = new File(getCacheDir(), "cf_install");
+        ZipHelper.deleteRecursive(workRoot);
+        workRoot.mkdirs();
+        int ok = 0, fail = 0, idx = 0;
+        Set<String> processedPaths = new HashSet<>();
+        for (int i = 0; i < launcherPaths.size(); i++) {
+            String path = launcherPaths.get(i);
+            if (!processedPaths.add(path)) {
+                log(WARN, "跳过重复实例目录: " + path + "（多个未隔离版本共用 .minecraft 根目录）");
+                continue;
+            }
+            String name = i < launcherNames.size() ? launcherNames.get(i) : new File(path).getName();
+            log(INFO, "▶ 安装整合包到实例: " + name + " (" + path + ")");
+            try {
+                File local = new File(workRoot, "work_" + (idx++));
+                ZipHelper.deleteRecursive(local);
+                Set<String> changed = new HashSet<>();
+                Set<String> removed = new HashSet<>();
+                CurseForgeInstaller.stageInto(pack, local, changed, this::log);
+                DisabledMods.Result dj = DisabledMods.applyForCurse(
+                        this, local, CursePackStore.zipFile(this), this);
+                for (DisabledMods.Rename rn : dj.renames) {
+                    changed.add(rn.newRel);
+                    removed.add(rn.oldRel);
+                }
+                if (changed.isEmpty() && removed.isEmpty()) {
+                    log(WARN, "没有可写入实例的文件: " + name);
+                    fail++;
+                    continue;
+                }
+                if (!removed.isEmpty()) {
+                    PrivilegedIO.removeRemoteFiles(path, removed);
+                    log(OK, "✓ 已清理被禁用模组的原文件 " + removed.size() + " 个");
+                }
+                PrivilegedIO.syncFilesToRemote(local, path, changed);
+                ok++;
+                log(OK, "✓ 已安装到实例: " + name + "（写入 " + changed.size() + " 个文件）");
+            } catch (Throwable t) {
+                fail++;
+                String m = t.getMessage();
+                log(ERR, "✗ 安装失败: " + name + " · " + (m == null ? t.getClass().getSimpleName() : m));
+            }
+        }
+        log(OK, "=== CurseForge 整合包安装完成：成功 " + ok + " / 失败 " + fail + " ===");
+    }
+
+    /** 开始优化：目标为已载入的整合包目录/zip 时，同样按 CurseForge 流程释放 overrides 与模组 */
+    private void installCursePackToPack() {
+        CurseForgeInstaller.PreparedPack pack = prepareCursePack();
+        if (pack == null) return;
+        try {
+            Set<String> changed = new HashSet<>();
+            Set<String> removed = new HashSet<>();
+            CurseForgeInstaller.stageInto(pack, workDir, changed, this::log);
+            DisabledMods.Result dj = DisabledMods.applyForCurse(
+                    this, workDir, CursePackStore.zipFile(this), this);
+            for (DisabledMods.Rename rn : dj.renames) {
+                changed.add(rn.newRel);
+                removed.add(rn.oldRel);
+            }
+            if (changed.isEmpty() && removed.isEmpty()) {
+                log(WARN, "没有可写入整合包的文件");
+                return;
+            }
+            writeBack(changed, "整合包安装", removed);
+        } catch (Throwable t) {
+            String m = t.getMessage();
+            log(ERR, "✗ 写入整合包失败: " + (m == null ? t.getClass().getSimpleName() : m));
+        }
+    }
+
     private boolean isSelectedPackZip() {
         if (selectedUri == null) return false;
         String nm = ZipHelper.displayName(this, selectedUri).toLowerCase(Locale.ROOT);
@@ -1013,7 +1244,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     }
 
     /** 将导入的方案 zip 内全部文件解压到目标：实例目录释放到根目录，整合包 zip 释放到 overrides/，重复文件直接替换 */
-    private void releasePlanFiles(Set<String> changed) {
+    private void releasePlanFiles(Set<String> changed, Set<String> removed) {
         if (!PlanPackage.exists(this)) {
             log(WARN, "未找到已导入的方案压缩包，跳过文件释放；请在「优化方案配置」中重新导入方案 zip");
             return;
@@ -1022,7 +1253,7 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         String prefix = packZip ? "overrides/" : "";
         try {
             if (packZip) ZipHelper.deleteRecursive(new File(workDir, "overrides"));
-            Set<String> released = PlanPackage.releaseToWorkDir(this, workDir, prefix);
+            Set<String> released = PlanPackage.releaseToWorkDir(this, workDir, prefix, this, removed);
             changed.addAll(released);
             if (packZip) {
                 log(OK, "✓ 已解压方案压缩包内 " + released.size()
@@ -1070,6 +1301,10 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
     }
 
     private void writeBack(Set<String> changed, String label) {
+        writeBack(changed, label, new HashSet<>());
+    }
+
+    private void writeBack(Set<String> changed, String label, Set<String> removed) {
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(new Date());
         if (selectedUri == null) return;
         try {
@@ -1079,8 +1314,12 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
                 ZipHelper.zipDir(workDir, out, null);
                 log(OK, "✓ 已导出整合包: " + out.getAbsolutePath());
             } else {
+                if (removed != null && !removed.isEmpty()) {
+                    ZipHelper.deleteFromTree(this, selectedUri, removed);
+                }
                 ZipHelper.writeBackToTree(this, selectedUri, workDir, changed);
-                log(OK, "✓ 已写回原目录，变更 " + changed.size() + " 个文件");
+                log(OK, "✓ 已写回原目录，变更 " + changed.size() + " 个文件"
+                        + (removed != null && !removed.isEmpty() ? "（清理旧文件 " + removed.size() + " 个）" : ""));
             }
         } catch (Exception e) {
             log(ERR, "写回失败: " + e.getMessage());
@@ -1124,11 +1363,10 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         }
     }
 
-    /** AI 分享日志：整理实例信息与运行日志并复制，随后打开豆包网页端 */
+    /** AI 分享日志：优先检索 crash-reports，其次 logs，上传 mclo.gs 后把链接复制到剪贴板 */
     private static final java.util.regex.Pattern AI_TOKEN_PATTERN =
             java.util.regex.Pattern.compile("--accessToken(?:\\s+|\\s*=\\s*)\\S+");
-    private static final java.util.regex.Pattern AI_HS_ERR_PATTERN =
-            java.util.regex.Pattern.compile("(?m)^\\s*#?\\s*(.*hs_err_pid\\d+\\.log.*)\\s*$");
+    private static final int AI_SHARE_LOG_BYTES = 480 * 1024;
 
     /** 对齐 FCL LogSharingUtils：脱敏 --accessToken 后的令牌 */
     private String maskSecrets(String s) {
@@ -1136,358 +1374,141 @@ public class MainActivity extends Activity implements OptimizerEngine.Callback {
         return AI_TOKEN_PATTERN.matcher(s).replaceAll("--accessToken ***");
     }
 
-    private String remoteText(String path, int maxBytes) {
-        if (!PrivilegedIO.isReady()) return "";
-        try {
-            String t = PrivilegedIO.readText(path, maxBytes);
-            return t == null ? "" : t;
-        } catch (Throwable t) {
-            return "";
+    private static final class ShareLog {
+        final String path;
+        final String label;
+        final boolean tail;
+
+        ShareLog(String path, String label, boolean tail) {
+            this.path = path;
+            this.label = label;
+            this.tail = tail;
         }
     }
 
-    private String remoteTailMasked(String path, int maxBytes) {
-        if (!PrivilegedIO.isReady()) return "";
+    private void handleAiShareLog(Intent data) {
+        ArrayList<String> paths = data.getStringArrayListExtra("instance_paths");
+        if (paths == null || paths.isEmpty()) return;
+        final ArrayList<String> names = data.getStringArrayListExtra("instance_names");
+        Toast.makeText(this, R.string.ai_share_uploading, Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            ArrayList<String> links = new ArrayList<>();
+            int missing = 0;
+            int failed = 0;
+            String lastError = "";
+            for (int i = 0; i < paths.size(); i++) {
+                String runPath = paths.get(i);
+                String name = extraAt(names, i, new File(runPath).getName());
+                ShareLog chosen = null;
+                String content = "";
+                for (ShareLog cand : shareLogCandidates(runPath)) {
+                    String txt = readShareLogContent(cand);
+                    if (!txt.isEmpty()) {
+                        chosen = cand;
+                        content = txt;
+                        break;
+                    }
+                }
+                if (chosen == null) {
+                    missing++;
+                    continue;
+                }
+                try {
+                    MclogsUploader.Result res = MclogsUploader.upload(content);
+                    links.add(paths.size() == 1 ? res.url
+                            : name + "（" + chosen.label + "）: " + res.url);
+                } catch (Throwable t) {
+                    failed++;
+                    String m = t.getMessage();
+                    lastError = (m == null || m.trim().isEmpty())
+                            ? t.getClass().getSimpleName() : m.trim();
+                }
+            }
+            final String linkText = String.join("\n", links);
+            final int missCount = missing;
+            final int failCount = failed;
+            final String errorText = lastError;
+            uiHandler.post(() -> {
+                if (isFinishing()) return;
+                if (linkText.isEmpty()) {
+                    String msg = failCount > 0
+                            ? getString(R.string.ai_share_upload_failed, errorText)
+                            : getString(R.string.ai_share_no_log);
+                    log(ERR, "✗ AI 分享日志失败：" + msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("mclo.gs 日志链接", linkText));
+                    }
+                } catch (Throwable ignored) {
+                }
+                log(OK, "✓ 已上传 mclo.gs 并将链接复制到剪贴板：" + linkText.replace("\n", " | "));
+                if (missCount > 0 || failCount > 0) {
+                    Toast.makeText(this, R.string.ai_share_partial, Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, R.string.ai_share_uploaded, Toast.LENGTH_LONG).show();
+                }
+                Intent web = new Intent(this, WebViewActivity.class);
+                web.putExtra(WebViewActivity.EXTRA_URL, getString(R.string.ai_share_workbuddy_url));
+                web.putExtra(WebViewActivity.EXTRA_TITLE, "WorkBuddy");
+                startActivity(web);
+            });
+        }, "ai-share-log").start();
+    }
+
+    /** 按优先级收集候选日志：crash-reports 最新文件 → logs 常用日志 → logs 最新文件 */
+    private List<ShareLog> shareLogCandidates(String runPath) {
+        List<ShareLog> out = new ArrayList<>();
+        if (!PrivilegedIO.isReady() || runPath == null || runPath.isEmpty()) return out;
+        String crashDir = runPath + "/crash-reports";
+        String crashName = PrivilegedIO.latestFile(crashDir);
+        if (!crashName.isEmpty()) {
+            out.add(new ShareLog(crashDir + "/" + crashName,
+                    "crash-reports/" + crashName, false));
+        }
+        String logsDir = runPath + "/logs";
+        String[] preferred = {"latest.log", "debug.log", "fml-client-latest.log"};
+        for (String n : preferred) {
+            String p = logsDir + "/" + n;
+            if (PrivilegedIO.exists(p)) out.add(new ShareLog(p, "logs/" + n, true));
+        }
+        String newest = PrivilegedIO.latestFile(logsDir);
+        if (!newest.isEmpty()) {
+            String p = logsDir + "/" + newest;
+            boolean duplicated = false;
+            for (ShareLog s : out) {
+                if (s.path.equals(p)) {
+                    duplicated = true;
+                    break;
+                }
+            }
+            if (!duplicated) out.add(new ShareLog(p, "logs/" + newest, true));
+        }
+        return out;
+    }
+
+    /** 读取候选日志：崩溃报告取前部，logs 取末尾约 480KB，并脱敏 accessToken */
+    private String readShareLogContent(ShareLog src) {
+        if (!PrivilegedIO.isReady() || src == null) return "";
         try {
-            String t = PrivilegedIO.readTail(path, maxBytes);
+            if (PrivilegedIO.isDir(src.path)) return "";
+            String t = src.tail
+                    ? PrivilegedIO.readTail(src.path, AI_SHARE_LOG_BYTES)
+                    : PrivilegedIO.readText(src.path, AI_SHARE_LOG_BYTES);
             if (t == null) return "";
-            return maskSecrets(t).replace("\r\n", "\n").trim();
-        } catch (Throwable t) {
+            if (t.startsWith("head:") || t.startsWith("tail:") || t.startsWith("ls:")) return "";
+            t = maskSecrets(t.replace("\r\n", "\n").replace('\r', '\n'));
+            return t.trim().isEmpty() ? "" : t;
+        } catch (Throwable ignored) {
             return "";
         }
     }
 
     private static String extraAt(ArrayList<String> arr, int i, String def) {
         return arr != null && i < arr.size() && arr.get(i) != null ? arr.get(i) : def;
-    }
-
-    private static String abbreviate(String s, int max) {
-        if (s == null) return "";
-        String t = s.trim();
-        return t.length() <= max ? t : t.substring(0, max) + "…（已截断，共 " + t.length() + " 字）";
-    }
-
-    private static String indentLines(String s, String prefix) {
-        if (s == null || s.isEmpty()) return "";
-        String[] lines = s.split("\n", -1);
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < lines.length; i++) {
-            if (i > 0) b.append('\n');
-            b.append(prefix).append(lines[i]);
-        }
-        return b.toString();
-    }
-
-    /** 从日志中解析 JVM 崩溃 hs_err_pid*.log 路径（同 FCL findFatalErrorLogPath） */
-    private static String findHsErrPath(String text) {
-        if (text == null || text.isEmpty()) return "";
-        java.util.regex.Matcher m = AI_HS_ERR_PATTERN.matcher(text);
-        while (m.find()) {
-            String p = m.group(1);
-            if (p == null) continue;
-            int i = p.indexOf("hs_err_pid");
-            if (i >= 0) {
-                String path = p.substring(i).trim();
-                int sp = path.indexOf(' ');
-                if (sp > 0) path = path.substring(0, sp);
-                return path;
-            }
-        }
-        return "";
-    }
-
-    private void handleAiShareLog(Intent data) {
-        ArrayList<String> paths = data.getStringArrayListExtra("instance_paths");
-        if (paths == null || paths.isEmpty()) return;
-        final String appLogSnapshot = logBuilder.toString();
-        Toast.makeText(this, "正在收集实例信息与游戏日志...", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            final String text = buildAiShareLog(data, paths, appLogSnapshot);
-            uiHandler.post(() -> {
-                if (isFinishing()) return;
-                try {
-                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("整合包优化助手 · AI日志", text));
-                } catch (Throwable ignored) {
-                }
-                log(OK, "✓ 已复制 AI 分享日志（" + paths.size() + " 个实例），正在内置网页中打开豆包...");
-                Toast.makeText(this, "日志已复制到剪贴板，粘贴给豆包即可分析", Toast.LENGTH_LONG).show();
-                Intent web = new Intent(this, WebViewActivity.class);
-                web.putExtra(WebViewActivity.EXTRA_URL, getString(R.string.ai_share_doubao_url));
-                web.putExtra(WebViewActivity.EXTRA_TITLE, "豆包 AI");
-                startActivity(web);
-            });
-        }, "ai-share-log").start();
-    }
-
-    private String buildAiShareLog(Intent data, ArrayList<String> paths, String appLogSnapshot) {
-        ArrayList<String> names = data.getStringArrayListExtra("instance_names");
-        ArrayList<String> sides = data.getStringArrayListExtra("instance_sides");
-        ArrayList<String> versions = data.getStringArrayListExtra("instance_versions");
-        ArrayList<String> loaders = data.getStringArrayListExtra("instance_loaders");
-        ArrayList<String> modCounts = data.getStringArrayListExtra("instance_modcounts");
-        ArrayList<String> versionPaths = data.getStringArrayListExtra("instance_versionpaths");
-        ArrayList<String> disabledCounts = data.getStringArrayListExtra("instance_disabledcounts");
-        ArrayList<String> modLists = data.getStringArrayListExtra("instance_modlists");
-        ArrayList<String> disabledModLists = data.getStringArrayListExtra("instance_disabledmodlists");
-        ArrayList<String> jarIds = data.getStringArrayListExtra("instance_jarids");
-        StringBuilder sb = new StringBuilder();
-        sb.append("【整合包优化助手 · AI 诊断日志】\n");
-        sb.append("时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new Date())).append('\n');
-        sb.append("应用版本: ").append(getString(R.string.version_tag)).append('\n');
-        sb.append("设备: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-                .append(" · Android ").append(Build.VERSION.RELEASE)
-                .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("当前方案: ").append(plan.name).append("（模组规则 ").append(plan.mods.size())
-                .append(" / 配置规则 ").append(plan.configs.size())
-                .append(" / 冲突规则 ").append(plan.conflicts.size()).append("）\n");
-        sb.append("\n已选整合包实例（").append(paths.size()).append(" 个）:\n");
-        for (int i = 0; i < paths.size(); i++) {
-            String runPath = paths.get(i);
-            String versionPath = extraAt(versionPaths, i, runPath);
-            String name = extraAt(names, i, new File(runPath).getName());
-            String ver = extraAt(versions, i, "未识别");
-            String loader = extraAt(loaders, i, "未识别");
-            String side = extraAt(sides, i, "未知");
-            String mods = extraAt(modCounts, i, "0");
-            String disabled = extraAt(disabledCounts, i, "0");
-            String jarId = extraAt(jarIds, i, "");
-            sb.append(i + 1).append(". ").append(name).append('\n');
-            sb.append("   MC ").append(ver).append(" / 加载器 ").append(loader)
-                    .append(" / 端 ").append(side).append(" / MOD ").append(mods).append(" 个")
-                    .append("（禁用 ").append(disabled).append(" 个）");
-            if (!jarId.isEmpty()) sb.append(" / JAR ").append(jarId).append(".jar");
-            sb.append('\n');
-            sb.append("   运行路径: ").append(runPath).append('\n');
-            if (!versionPath.equals(runPath)) sb.append("   版本目录: ").append(versionPath).append('\n');
-            appendFclInstanceDiagnostics(sb, runPath, versionPath,
-                    extraAt(modLists, i, ""), extraAt(disabledModLists, i, ""));
-        }
-
-        // FCL 启动器最新游戏日志（FCLPath.LATEST_GAME_LOG）
-        String fclLog = remoteTailMasked(PrivilegedIO.FCL_LATEST_GAME_LOG, 2400);
-        if (!fclLog.isEmpty()) {
-            sb.append("\nFCL 启动器日志 FCL/log/latest_game.log（末尾）:\n");
-            sb.append(indentLines(fclLog, "   ")).append('\n');
-            String hs = findHsErrPath(fclLog);
-            if (!hs.isEmpty() && PrivilegedIO.exists(hs)) {
-                String hsText = remoteTailMasked(hs, 1800);
-                if (!hsText.isEmpty()) {
-                    sb.append("\nJVM 崩溃日志 ").append(hs).append("（末尾）:\n");
-                    sb.append(indentLines(hsText, "   ")).append('\n');
-                }
-            }
-        }
-
-        sb.append("\n优化助手运行日志（末尾）:\n");
-        String logs = appLogSnapshot == null ? "" : appLogSnapshot;
-        if (logs.isEmpty()) {
-            logs = "（暂无运行日志）";
-        } else if (logs.length() > 6000) {
-            logs = "...(已截断)\n" + logs.substring(logs.length() - 6000);
-        }
-        sb.append(logs);
-        if (!logs.endsWith("\n")) sb.append('\n');
-        sb.append("\n请根据以上信息分析整合包与优化过程中可能存在的问题，并给出具体的排查步骤与解决建议。\n");
-        if (sb.length() > 60000) {
-            return sb.substring(0, 60000) + "\n...(日志过长已截断)\n";
-        }
-        return sb.toString();
-    }
-
-    /** 按 FCL 源码补充实例诊断：modpack.cfg、fclversion.cfg、版本 JSON 继承链、游戏日志与崩溃报告 */
-    private void appendFclInstanceDiagnostics(StringBuilder sb, String runPath, String versionPath,
-                                              String modList, String disabledList) {
-        if (!PrivilegedIO.isReady()) return;
-        String metaDir = (versionPath != null && !versionPath.isEmpty()) ? versionPath : runPath;
-        appendModpackMeta(sb, metaDir);
-        appendFclVersionSetting(sb, metaDir);
-        appendVersionJsonChain(sb, metaDir);
-        if (modList != null && !modList.isEmpty()) {
-            sb.append("   已启用模组: ").append(abbreviate(modList.replace('\n', '、'), 3500)).append('\n');
-        }
-        if (disabledList != null && !disabledList.isEmpty()) {
-            sb.append("   已禁用模组: ").append(abbreviate(disabledList.replace('\n', '、'), 1500)).append('\n');
-        }
-        String latest = remoteTailMasked(runPath + "/logs/latest.log", 3200);
-        if (latest.isEmpty()) latest = remoteTailMasked(runPath + "/logs/debug.log", 2200);
-        String fml = remoteTailMasked(runPath + "/logs/fml-client-latest.log", 1500);
-        String crashName = PrivilegedIO.latestFile(runPath + "/crash-reports");
-        String crash = crashName.isEmpty() ? ""
-                : remoteTailMasked(runPath + "/crash-reports/" + crashName, 2800);
-        if (!latest.isEmpty()) {
-            sb.append("   游戏日志 logs/latest.log（末尾）:\n");
-            sb.append(indentLines(latest, "     ")).append('\n');
-        }
-        if (!fml.isEmpty()) {
-            sb.append("   游戏日志 logs/fml-client-latest.log（末尾）:\n");
-            sb.append(indentLines(fml, "     ")).append('\n');
-        }
-        if (!crash.isEmpty()) {
-            sb.append("   崩溃报告 crash-reports/").append(crashName).append("（末尾）:\n");
-            sb.append(indentLines(crash, "     ")).append('\n');
-        }
-        String hs = findHsErrPath(latest + "\n" + fml + "\n" + crash);
-        if (!hs.isEmpty() && PrivilegedIO.exists(hs)) {
-            String hsText = remoteTailMasked(hs, 1800);
-            if (!hsText.isEmpty()) {
-                sb.append("   JVM 崩溃日志 ").append(hs).append("（末尾）:\n");
-                sb.append(indentLines(hsText, "     ")).append('\n');
-            }
-        }
-    }
-
-    private void appendModpackMeta(StringBuilder sb, String dir) {
-        String cfg = remoteText(dir + "/modpack.cfg", 256 * 1024);
-        if (!cfg.isEmpty()) {
-            try {
-                JSONObject jo = new JSONObject(cfg);
-                String nm = jo.optString("name", "");
-                String ver = jo.optString("version", "");
-                String type = jo.optString("type", "");
-                StringBuilder line = new StringBuilder();
-                if (!nm.isEmpty()) line.append("名称 ").append(nm);
-                if (!ver.isEmpty()) {
-                    if (line.length() > 0) line.append(" / ");
-                    line.append("版本 ").append(ver);
-                }
-                if (!type.isEmpty()) {
-                    if (line.length() > 0) line.append(" / ");
-                    line.append("来源 ").append(type);
-                }
-                if (line.length() > 0) sb.append("   整合包元数据(modpack.cfg): ").append(line).append('\n');
-                JSONObject manifest = jo.optJSONObject("manifest");
-                if (manifest != null) {
-                    String mn = manifest.optString("name", "");
-                    String mv = manifest.optString("version", "");
-                    if (!mn.isEmpty() || !mv.isEmpty()) {
-                        sb.append("   整合包清单: ").append(mn)
-                                .append(mv.isEmpty() ? "" : " " + mv).append('\n');
-                    }
-                }
-                return;
-            } catch (Throwable ignored) {
-            }
-        }
-        String man = remoteText(dir + "/manifest.json", 256 * 1024);
-        String mri = remoteText(dir + "/modrinth.index.json", 256 * 1024);
-        String[][] pairs = {{man, "manifest.json"}, {mri, "modrinth.index.json"}};
-        for (String[] pair : pairs) {
-            if (pair[0].isEmpty()) continue;
-            try {
-                JSONObject jo = new JSONObject(pair[0]);
-                String nm = jo.optString("name", "");
-                String ver = jo.optString("version", "");
-                if (ver.isEmpty()) ver = jo.optString("versionId", "");
-                if (!nm.isEmpty() || !ver.isEmpty()) {
-                    sb.append("   整合包元数据(").append(pair[1]).append("): ").append(nm)
-                            .append(ver.isEmpty() ? "" : " / " + ver).append('\n');
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private void appendFclVersionSetting(StringBuilder sb, String dir) {
-        String cfg = remoteText(dir + "/fclversion.cfg", 128 * 1024);
-        if (cfg.isEmpty()) return;
-        try {
-            JSONObject jo = new JSONObject(cfg);
-            StringBuilder line = new StringBuilder();
-            if (jo.has("isolateGameDir")) line.append("isolateGameDir=").append(jo.optBoolean("isolateGameDir"));
-            String[] keys = {"renderer", "graphicsBackend", "java", "javaArgs", "maxMemory", "autoMemory", "gameDir"};
-            for (String k : keys) {
-                if (!jo.has(k)) continue;
-                String v = jo.optString(k, "");
-                if (v.isEmpty()) continue;
-                if (line.length() > 0) line.append(" / ");
-                line.append(k).append("=").append(abbreviate(maskSecrets(v), 160));
-            }
-            if (line.length() > 0) {
-                sb.append("   FCL 版本设置(fclversion.cfg): ").append(line).append('\n');
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void appendVersionJsonChain(StringBuilder sb, String versionDir) {
-        String id = new File(versionDir).getName();
-        String jsonPath = versionDir + "/" + id + ".json";
-        String txt = remoteText(jsonPath, 512 * 1024);
-        String jsonName = id + ".json";
-        if (txt.isEmpty() && versionDir.contains("/versions/")) {
-            try {
-                List<String> names = PrivilegedIO.listDir(versionDir);
-                for (String n : names) {
-                    String low = n.toLowerCase(Locale.ROOT);
-                    if (!low.endsWith(".json")) continue;
-                    if (low.equals("manifest.json") || low.equals("modrinth.index.json")
-                            || low.equals("mmc-pack.json") || low.equals("launcher_profiles.json")) continue;
-                    jsonPath = versionDir + "/" + n;
-                    break;
-                }
-                txt = remoteText(jsonPath, 512 * 1024);
-                jsonName = new File(jsonPath).getName();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (txt.isEmpty()) return;
-        JSONObject jo;
-        try {
-            jo = new JSONObject(txt);
-        } catch (Throwable t) {
-            return;
-        }
-        String versionsBase = null;
-        int vi = versionDir.lastIndexOf("/versions/");
-        if (vi > 0) versionsBase = versionDir.substring(0, vi) + "/versions";
-        StringBuilder chain = new StringBuilder();
-        java.util.LinkedHashSet<String> libs = new java.util.LinkedHashSet<>();
-        String curId = id;
-        JSONObject cur = jo;
-        for (int depth = 0; depth < 8 && cur != null; depth++) {
-            if (chain.length() > 0) chain.append(" → ");
-            chain.append(curId);
-            collectLoaderLibs(cur.optJSONArray("libraries"), libs);
-            String inh = cur.optString("inheritsFrom", "");
-            if (inh.isEmpty() || versionsBase == null) break;
-            String nt = remoteText(versionsBase + "/" + inh + "/" + inh + ".json", 512 * 1024);
-            if (nt.isEmpty()) {
-                chain.append(" → ").append(inh).append("(json缺失)");
-                break;
-            }
-            try {
-                cur = new JSONObject(nt);
-                curId = inh;
-            } catch (Throwable t) {
-                break;
-            }
-        }
-        sb.append("   版本解析: ").append(jsonName).append("；继承链: ").append(chain);
-        String jar = jo.optString("jar", "");
-        if (!jar.isEmpty()) sb.append("；jar字段=").append(jar);
-        String main = jo.optString("mainClass", "");
-        if (!main.isEmpty()) sb.append("；mainClass=").append(main);
-        sb.append('\n');
-        if (!libs.isEmpty()) {
-            sb.append("   加载器库: ").append(abbreviate(String.join(", ", libs), 1200)).append('\n');
-        }
-    }
-
-    private static void collectLoaderLibs(JSONArray libs, Set<String> out) {
-        if (libs == null) return;
-        for (int i = 0; i < libs.length() && out.size() < 12; i++) {
-            JSONObject o = libs.optJSONObject(i);
-            if (o == null) continue;
-            String n = o.optString("name", "");
-            if (n.isEmpty()) continue;
-            String low = n.toLowerCase(Locale.ROOT);
-            if (low.contains("fabric-loader") || low.contains("minecraftforge")
-                    || low.contains("neoforged") || low.contains("quilt-loader")
-                    || low.contains("optifine")) {
-                out.add(n);
-            }
-        }
     }
 
     private void openUrl(String url) {

@@ -1,6 +1,6 @@
 <resources>
     <string-array name="nav_style_options">
-        <item>青音标准</item>
+        <item>默认标准</item>
         <item>纯净水晶</item>
         <item>柔雾磨砂</item>
         <item>晶莹透亮</item>
@@ -8,5 +8,11 @@
         <item>墨夜微光</item>
         <item>纸上柔光</item>
         <item>棱镜高光</item>
+    </string-array>
+
+    <string-array name="motion_level_options">
+        <item>轻柔</item>
+        <item>标准</item>
+        <item>灵动</item>
     </string-array>
 </resources>

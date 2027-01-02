@@ -3,11 +3,16 @@ package com.packoptimizer.app;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
@@ -25,7 +30,7 @@ public final class PlanImporter {
 
     public static final String VALID_KEY = "dspqle520";
     /** 与 app/build.gradle 的 versionName 保持同步（仅作读取失败时的兜底） */
-    public static final String CURRENT_APP_VERSION = "1.1-beta";
+    public static final String CURRENT_APP_VERSION = "1.7-beta";
     public static final String ERR_INVALID_ZIP = "该文件不是正确的zip 请从功能页中下载";
     private static final int MAX_ENTRY_BYTES = 16 * 1024 * 1024;
 
@@ -45,6 +50,264 @@ public final class PlanImporter {
             super("请更新APP至最新版本");
             this.fileVersion = fileVersion;
         }
+    }
+
+    /** 导入结果：plan 为方案模型；innerZipName 非空表示同时提取出了 CurseForge 整合包 zip */
+    public static final class PackageResult {
+        public final Plan plan;
+        public final String innerZipName;
+
+        public PackageResult(Plan plan, String innerZipName) {
+            this.plan = plan;
+            this.innerZipName = innerZipName;
+        }
+    }
+
+    /**
+     * 新版方案包导入（CurseForge 整合包安装流程）：
+     * 1. 校验 key.txt（Base64 解码后等于 dspqle520）与 Version.txt（不得高于当前 APP 版本），规则保持不变；
+     * 2. 查找与 key.txt / Version.txt 同级目录中的 zip 压缩包，复制到调用方指定的私有目录路径 innerZipOut；
+     * 3. modpack.cfg 存在时照旧解析为优化规则；不存在时按整合包 manifest.json 生成方案信息；
+     * 4. 若同级目录没有 zip，但外层 zip 本身包含 manifest.json，则直接把外层 zip 作为整合包复制。
+     *    均不存在时按旧的清单型方案处理（返回 innerZipName = null）。
+     */
+    public static PackageResult importPackage(File file, String currentVersion, File innerZipOut) throws Exception {
+        if (file == null || !file.isFile()) throw new ImportException(ERR_INVALID_ZIP);
+        ZipEntry keyEntry = null;
+        ZipEntry cfgEntry = null;
+        ZipEntry versionEntry = null;
+        boolean outerHasManifest = false;
+        List<ZipEntry> sameDirZips = new ArrayList<>();
+        try (ZipFile zf = new ZipFile(file)) {
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String name = normEntryName(e.getName());
+                String base = baseName(name);
+                if ("key.txt".equalsIgnoreCase(base)) keyEntry = e;
+                else if ("modpack.cfg".equalsIgnoreCase(base)) cfgEntry = e;
+                else if ("Version.txt".equalsIgnoreCase(base)) versionEntry = e;
+                else if ("manifest.json".equalsIgnoreCase(base) && normDir(name).isEmpty()) outerHasManifest = true;
+            }
+            if (keyEntry == null) throw new ImportException(ERR_INVALID_ZIP);
+
+            String keyDir = normDir(normEntryName(keyEntry.getName()));
+            en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String name = normEntryName(e.getName());
+                String base = baseName(name);
+                if (!base.toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
+                if (!normDir(name).equals(keyDir)) continue;
+                if (e.getSize() == 0) continue;
+                sameDirZips.add(e);
+            }
+
+            byte[] keyBytes;
+            byte[] cfgBytes = null;
+            byte[] versionBytes = null;
+            try (InputStream is = zf.getInputStream(keyEntry)) {
+                keyBytes = readLimited(is);
+            }
+            if (cfgEntry != null) {
+                try (InputStream is = zf.getInputStream(cfgEntry)) {
+                    cfgBytes = readLimited(is);
+                }
+            }
+            if (versionEntry != null) {
+                try (InputStream is = zf.getInputStream(versionEntry)) {
+                    versionBytes = readLimited(is);
+                }
+            }
+
+            validateVersionFile(versionBytes, currentVersion);
+            validateKeyFile(keyBytes);
+
+            ZipEntry packEntry = chooseSiblingPack(zf, sameDirZips);
+            if (packEntry != null) {
+                if (innerZipOut == null) throw new ImportException(ERR_INVALID_ZIP);
+                copyEntryToFile(zf, packEntry, innerZipOut);
+                String innerName = baseName(normEntryName(packEntry.getName()));
+                Plan p = cfgBytes != null ? parseCfg(utf8(cfgBytes)) : planFromCursePack(innerZipOut, innerName);
+                p.settings.cursePack = true;
+                p.settings.unpackOnly = false;
+                if (cfgBytes != null) {
+                    p.description = appendDesc(p.description, "CurseForge 整合包 " + innerName
+                            + "（开始优化时下载模组并释放 overrides）");
+                }
+                return new PackageResult(p, innerName);
+            }
+
+            if (outerHasManifest) {
+                if (innerZipOut == null) throw new ImportException(ERR_INVALID_ZIP);
+                copyFileToFile(file, innerZipOut);
+                String innerName = file.getName();
+                Plan p = cfgBytes != null ? parseCfg(utf8(cfgBytes)) : planFromCursePack(innerZipOut, innerName);
+                p.settings.cursePack = true;
+                p.settings.unpackOnly = false;
+                if (cfgBytes != null) {
+                    p.description = appendDesc(p.description, "CurseForge 整合包 " + innerName
+                            + "（开始优化时下载模组并释放 overrides）");
+                }
+                return new PackageResult(p, innerName);
+            }
+
+            if (cfgBytes == null) throw new ImportException(ERR_INVALID_ZIP);
+            Plan p = parseCfg(utf8(cfgBytes));
+            return new PackageResult(p, null);
+        } catch (ImportException e) {
+            throw e;
+        } catch (java.util.zip.ZipException e) {
+            throw new ImportException(ERR_INVALID_ZIP);
+        } catch (IOException e) {
+            String m = e.getMessage();
+            throw new ImportException(m == null || m.trim().isEmpty() ? ERR_INVALID_ZIP : m.trim());
+        } catch (Exception e) {
+            String m = e.getMessage();
+            throw new ImportException(m == null || m.trim().isEmpty() ? ERR_INVALID_ZIP : m.trim());
+        }
+    }
+
+    private static Plan planFromCursePack(File innerZip, String zipName) throws ImportException {
+        CurseManifest m;
+        try {
+            m = CurseManifest.parse(innerZip);
+        } catch (Exception e) {
+            throw new ImportException("整合包 manifest.json 解析失败: "
+                    + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+        Plan p = new Plan();
+        p.version = "3.0.0";
+        String baseName = m.name;
+        if (baseName.isEmpty()) {
+            baseName = zipName == null ? "CurseForge 整合包" : zipName;
+            if (baseName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                baseName = baseName.substring(0, baseName.length() - 4);
+            }
+        }
+        p.name = baseName + " 优化方案";
+        StringBuilder desc = new StringBuilder("CurseForge 整合包 · ").append(m.summary());
+        if (!m.author.isEmpty()) desc.append(" · 作者 ").append(m.author);
+        desc.append(" · 开始优化时下载模组并释放 overrides，不下载游戏本体");
+        p.description = desc.toString();
+        p.settings.cursePack = true;
+        p.settings.unpackOnly = false;
+        return p;
+    }
+
+    private static String appendDesc(String old, String extra) {
+        if (old == null || old.trim().isEmpty()) return extra;
+        return old.trim() + " · " + extra;
+    }
+
+    private static ZipEntry chooseSiblingPack(ZipFile zf, List<ZipEntry> zips) {
+        if (zips.isEmpty()) return null;
+        if (zips.size() == 1) return zips.get(0);
+        for (ZipEntry e : zips) {
+            try (InputStream is = zf.getInputStream(e);
+                 ZipInputStream zis = new ZipInputStream(new BufferedInputStream(is))) {
+                ZipEntry x;
+                while ((x = zis.getNextEntry()) != null) {
+                    if (x.isDirectory()) continue;
+                    String n = x.getName().replace('\\', '/');
+                    String b = n.substring(n.lastIndexOf('/') + 1);
+                    if ("manifest.json".equalsIgnoreCase(b)) return e;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        zips.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return zips.get(0);
+    }
+
+    private static void copyEntryToFile(ZipFile zf, ZipEntry entry, File out) throws IOException {
+        File parent = out.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IOException("无法创建私有目录");
+        File tmp = new File(parent, out.getName() + ".tmp");
+        if (tmp.exists()) tmp.delete();
+        try (InputStream in = zf.getInputStream(entry);
+             OutputStream os = new FileOutputStream(tmp)) {
+            copyStream(in, os);
+        } catch (IOException e) {
+            tmp.delete();
+            throw new IOException("复制方案内整合包 zip 失败: " + e.getMessage(), e);
+        }
+        if (out.exists() && !out.delete()) {
+            tmp.delete();
+            throw new IOException("无法替换旧的整合包 zip");
+        }
+        if (!tmp.renameTo(out)) {
+            try (InputStream in = new java.io.FileInputStream(tmp);
+                 OutputStream os = new FileOutputStream(out)) {
+                copyStream(in, os);
+            }
+            tmp.delete();
+        }
+    }
+
+    private static void copyFileToFile(File src, File out) throws IOException {
+        File parent = out.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IOException("无法创建私有目录");
+        File tmp = new File(parent, out.getName() + ".tmp");
+        if (tmp.exists()) tmp.delete();
+        try (InputStream in = new java.io.FileInputStream(src);
+             OutputStream os = new FileOutputStream(tmp)) {
+            copyStream(in, os);
+        }
+        if (out.exists() && !out.delete()) {
+            tmp.delete();
+            throw new IOException("无法替换旧的整合包 zip");
+        }
+        if (!tmp.renameTo(out)) {
+            try (InputStream in = new java.io.FileInputStream(tmp);
+                 OutputStream os = new FileOutputStream(out)) {
+                copyStream(in, os);
+            }
+            tmp.delete();
+        }
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    private static void validateKeyFile(byte[] keyBytes) throws ImportException {
+        String key;
+        try {
+            byte[] raw = stripUtf8Bom(keyBytes);
+            key = new String(decodeBase64(raw), StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            throw new ImportException(ERR_INVALID_ZIP);
+        }
+        if (!VALID_KEY.equals(key)) throw new ImportException(ERR_INVALID_ZIP);
+    }
+
+    private static String utf8(byte[] data) {
+        return new String(stripUtf8Bom(data), StandardCharsets.UTF_8).trim();
+    }
+
+    private static String normEntryName(String name) {
+        String n = name == null ? "" : name.replace('\\', '/');
+        while (n.startsWith("/")) n = n.substring(1);
+        return n;
+    }
+
+    private static int lastSlash(String name) {
+        return name.lastIndexOf('/');
+    }
+
+    private static String baseName(String name) {
+        int i = lastSlash(name);
+        return i < 0 ? name : name.substring(i + 1);
+    }
+
+    private static String normDir(String name) {
+        int i = lastSlash(name);
+        return i < 0 ? "" : name.substring(0, i);
     }
 
     public static Plan importFromZip(InputStream in) throws Exception {
@@ -290,7 +553,6 @@ public final class PlanImporter {
                 Plan.ModRule r = new Plan.ModRule();
                 r.name = "CurseForge 模组 " + projectId;
                 r.module = Plan.MOD_GENERAL;
-                r.side = "both";
                 if (!mcVersion.isEmpty()) r.versions.add(mcVersion);
                 r.loaders.addAll(loaders);
                 String idText = String.valueOf(projectId);
@@ -312,7 +574,6 @@ public final class PlanImporter {
                 c.path = path;
                 c.content = "";
                 c.strategy = "create_only";
-                c.side = "both";
                 c.module = "";
                 c.enabled = false;
                 c.note = "配置文件清单 · SHA1 " + o.optString("hash", "") + "（仅记录，不自动写入）";

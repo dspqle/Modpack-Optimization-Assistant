@@ -89,12 +89,41 @@ public final class PlanPackage {
     /**
      * 将方案 zip 中的全部文件释放到工作目录：
      * prefix 为空时直接释放到目录根（已安装实例），prefix 为 "overrides/" 时释放到整合包 zip 的 overrides 目录。
-     * 返回相对工作目录的文件路径集合，同名文件会被覆盖。
+     * 若方案 zip 根目录（或 overrides/）存在 disabled.json，则解析其中的模组名称并在目标实例中检索，
+     * 命中的 .jar 会重命名为 .jar.disabled（旧路径写入 removedOut 供远端/SAF 删除）。
+     * 返回相对工作目录的变更路径集合（含重命名后的新路径），同名文件会被覆盖。
      */
     public static Set<String> releaseToWorkDir(Context ctx, File workDir, String prefix) throws IOException {
+        return releaseToWorkDir(ctx, workDir, prefix, null, null);
+    }
+
+    public static Set<String> releaseToWorkDir(Context ctx, File workDir, String prefix,
+                                               OptimizerEngine.Callback cb, Set<String> removedOut)
+            throws IOException {
         File zip = file(ctx);
+        String pfx = prefix == null ? "" : prefix;
+        byte[] disabledJson = DisabledMods.readFromZip(zip);
+        Set<String> released;
         try (InputStream is = new FileInputStream(zip)) {
-            return ZipHelper.extractReplacing(is, workDir, prefix == null ? "" : prefix);
+            released = ZipHelper.extractReplacing(is, workDir, pfx);
         }
+        if (disabledJson != null) {
+            String cleanPfx = pfx;
+            while (cleanPfx.startsWith("/")) cleanPfx = cleanPfx.substring(1);
+            while (cleanPfx.endsWith("/")) cleanPfx = cleanPfx.substring(0, cleanPfx.length() - 1);
+            File baseDir = cleanPfx.isEmpty() ? workDir : new File(workDir, cleanPfx);
+            // 实例模式只检索实例根目录；整合包 zip 模式下模组可能位于根目录或 overrides/
+            java.util.List<File> bases = new java.util.ArrayList<>();
+            bases.add(workDir);
+            if (!baseDir.equals(workDir) && new File(baseDir, "mods").isDirectory()) bases.add(baseDir);
+            for (File b : bases) {
+                DisabledMods.Result dr = DisabledMods.apply(workDir, b, disabledJson, cb);
+                for (DisabledMods.Rename r : dr.renames) {
+                    released.add(r.newRel);
+                    if (removedOut != null) removedOut.add(r.oldRel);
+                }
+            }
+        }
+        return released;
     }
 }

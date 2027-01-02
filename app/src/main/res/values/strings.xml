@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">整合包优化助手</string>
     <string name="subtitle">整合包一键优化 · Android 版</string>
-    <string name="version_tag">v1.1-beta</string>
+    <string name="version_tag">v1.7-beta</string>
     <string name="select_folder">选择文件夹</string>
     <string name="select_zip">选择压缩包</string>
     <string name="no_selection">未选择文件夹...</string>
@@ -14,13 +14,37 @@
     <string name="export_log">导出日志</string>
     <string name="clear_log">清空</string>
     <string name="about_author">关于作者</string>
+    <string name="about_github_repo">GitHub 仓库</string>
+    <string name="about_github_repo_repo" translatable="false">dspqle/Modpack-Optimization-Assistant</string>
+    <string name="about_github_repo_url" translatable="false">https://github.com/dspqle/Modpack-Optimization-Assistant</string>
     <string name="app_update_netdisk">APP更新网盘</string>
+    <string name="cf_api_key_console_url" translatable="false">https://console.curseforge.com/#/login</string>
+    <string name="cf_get_key_link">获取 CurseForge API Key → 前往控制台</string>
     <string name="app_update_netdisk_url" translatable="false">https://pan.baidu.com/s/1mJlxJ0EZzULwtnaIKwDEeQ?pwd=yhzs</string>
+    <string name="app_update_netdisk_baidu">百度网盘</string>
+    <string name="app_update_netdisk_quark">夸克网盘</string>
+    <string name="netdisk_badge_baidu">百</string>
+    <string name="netdisk_badge_quark">夸</string>
+    <string name="app_update_netdisk_url_quark" translatable="false">https://pan.quark.cn/s/b5b353b9ad68</string>
+    <string name="check_update">检测更新</string>
+    <string name="update_checking">正在检查更新…</string>
+    <string name="update_check_latest">当前已是最新版本 %1$s</string>
+    <string name="update_check_failed">检查更新失败，请检查网络后重试</string>
+    <string name="update_choose_channel">选择更新方式</string>
+    <string name="update_channel_github">GitHub 更新</string>
+    <string name="update_channel_netdisk">网盘更新</string>
+    <string name="update_channel_hint">GitHub Releases 可查看完整更新日志；网盘适合无法访问 GitHub 的网络环境。</string>
+    <string name="github_releases_url" translatable="false">https://github.com/dspqle/Modpack-Optimization-Assistant/releases</string>
     <string name="ai_share_log">AI分享日志</string>
-    <string name="ai_share_log_sub">选择实例并把日志分享给豆包 AI</string>
-    <string name="ai_share_doubao_url" translatable="false">https://www.doubao.com/chat/?channel=hw_db_csqixiang&amp;source=hw_db_csqixiang</string>
+    <string name="ai_share_log_sub">选择实例并上传 mclo.gs，复制链接到 WorkBuddy 分析</string>
+    <string name="ai_share_workbuddy_url" translatable="false">https://www.workbuddy.cn/app</string>
+    <string name="ai_share_uploading">正在检索日志并上传到 mclo.gs…</string>
+    <string name="ai_share_uploaded">日志已上传到 mclo.gs，链接已复制到剪贴板，粘贴给 WorkBuddy 即可分析</string>
+    <string name="ai_share_no_log">未找到 crash-reports 或 logs 日志，请先启动一次游戏</string>
+    <string name="ai_share_upload_failed">日志上传失败：%1$s</string>
+    <string name="ai_share_partial">部分实例未找到日志或上传失败，已复制成功上传的链接</string>
     <string name="about_refs_title">引用内容</string>    <string name="about_ref_liquid_glass">液态玻璃效果</string>
-    <string name="about_ref_liquid_glass_url" translatable="false">https://github.com/Qyin24/qyin-liquid-glass</string>
+    <string name="about_ref_liquid_glass_url" translatable="false">https://github.com/Kyant0/AndroidLiquidGlass</string>
     <string name="about_ref_miuix">UI风格</string>
     <string name="about_ref_miuix_url" translatable="false">https://github.com/compose-miuix-ui/miuix</string>
     <string name="about_ref_video">参考</string>
@@ -38,7 +62,8 @@
     <string name="custom_path_hint">自定义路径，如 /storage/emulated/0/FCL/.minecraft/</string>
     <string name="add_custom_path">添加</string>
     <string name="download_plan">下载优化方案</string>
-    <string name="download_plan_url" translatable="false">https://pan.quark.cn/s/63367b43a256</string>
+    <string name="download_plan_url_quark" translatable="false">https://pan.quark.cn/s/63367b43a256</string>
+    <string name="download_plan_url_baidu" translatable="false">https://pan.baidu.com/s/1s6_B6tF3GG8j7fOv26tAVw?pwd=yhzs</string>
 
     <!-- 首次启动引导 -->
     <string name="onb_welcome">欢迎使用</string>
@@ -67,6 +92,9 @@
     <string name="onb_prep_perm_title">Root 或 Shizuku 权限</string>
     <string name="onb_prep_perm_sub">检测 Root 或 Shizuku 权限是否可用</string>
     <string name="onb_perm_root">已检测到 Root 权限</string>
+    <string name="optimize_warning_title">提示</string>
+    <string name="optimize_warning_message">如果不是整合包专用优化方案的话，可能会出现崩溃现象。\n\n请把日志导出分享给 AI 分析，或者到解答群内说明情况，也可以让 dspqle 制作对应的整合包优化方案。</string>
+    <string name="optimize_warning_continue">继续优化</string>
     <string name="onb_perm_shizuku">已检测到 Shizuku 授权</string>
     <string name="onb_perm_none">未检测到 Root 或 Shizuku 权限</string>
 
